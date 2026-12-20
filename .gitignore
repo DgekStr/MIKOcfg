@@ -1,0 +1,27 @@
+# MIKOcfg — служебные и секретные файлы не попадают в git
+__pycache__/
+*.py[cod]
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.key
+.env
+.env.*
+.devdata/
+.devtest/
+data/
+uploads/
+logs/
+*.log
+admin-initial.txt
+secret.key
+# резервные копии и образцы MikoPBX (могут содержать пароли, номера и записи)
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.dump
+backup_*/
+# локальные артефакты браузерных проверок
+.ui-test/

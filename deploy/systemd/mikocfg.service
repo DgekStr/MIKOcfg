@@ -1,0 +1,32 @@
+[Unit]
+Description=MIKOcfg 1.0.1 — конструктор маршрутизации и шлюз обмена MikoPBX
+Documentation=https://github.com/DgekStr/MIKOcfg
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mikocfg
+Group=mikocfg
+WorkingDirectory=/opt/mikocfg
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/mikocfg/mikocfg.env
+ExecStart=/usr/bin/python3 -m mikocfg.server
+Restart=on-failure
+RestartSec=3
+
+# Ограничения: сервису доступен только код (read-only) и каталог данных.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mikocfg
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
