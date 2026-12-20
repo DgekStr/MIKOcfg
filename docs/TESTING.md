@@ -75,17 +75,31 @@ python3 -m unittest discover -s tests -v
 - Email-отправка проверяется после настройки SMTP администратором; в автотестах проверяется валидация/логика и веб-хуки, без реального SMTP-сервера.
 - Уведомления Mattermost/произвольный webhook в боевой установке по умолчанию выключены; их нужно включить и проверить кнопкой «Проверить» в настройках.
 
-## 6. Чек-лист эксплуатационной проверки после развёртывания
+## 6. Фактическое развёртывание 20.12.2026
+
+Боевая установка `https://pbx.dgek.ru` (проверки с рабочей станции по публичному DNS, без hosts-исключений):
+
+- DNS `pbx.dgek.ru` → `37.208.69.30`; `http://pbx.dgek.ru` → `301` на HTTPS; `https://pbx.dgek.ru/api/health` → `200`, `{"ok":true,"name":"MIKOcfg","version":"1.0.1"}`.
+- TLS: Let's Encrypt, ECDSA, SAN `pbx.dgek.ru`, срок до `2027-03-20`; `certbot renew --cert-name pbx.dgek.ru --dry-run` — «all simulated renewals succeeded»; `certbot.timer` активен.
+- Заголовки HTTPS: `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, CSP; `Server: nginx`; статические файлы `platform.js`/`platform.css` отдаются 200; `/api/configs` без сессии → 401.
+- На `.15`: итоговый `/etc/nginx/sites-available/pbx.dgek.ru` (57 строк, совпадает с `deploy/nginx/pbx.dgek.ru-gateway.conf`), `nginx -t` OK, сервис активен; резервная копия конфига до certbot — `/root/pbx.dgek.ru.pre-certbot-*.conf`.
+- На `.32`: `mikocfg.service` enabled/active, пользователь `mikocfg`; права `/etc/mikocfg/mikocfg.env` 640 `root:mikocfg`, `/root/mikocfg-admin.txt` 600 `root:root`, `/var/lib/mikocfg` 750 `mikocfg:mikocfg`; `nginx -t` OK, vhost `mikocfg` принимает `Host: pbx.dgek.ru` → health 200.
+- БД после развёртывания и очистки тестовой конфигурации: 13 таблиц; пользователей — 1 (`admin`, admin); конфигураций — 0; образцов — 1 (основной); журнал уведомлений пуст.
+- Через публичный HTTPS загружен полный TAR-образец `backup_1797795878.tar` (118 118 400 байт, 17,5 с): HTTP 201, сохранено SQL 429 942 символа (исходный дамп 432 259 байт), 32 таблицы, 57 внутренних номеров, 8 очередей, 9 входящих маршрутов, 0 IVR.
+- Временная конфигурация из 7 блоков: создание → экспорт TAR 440 320 байт (`/cf/conf/mikopbx.db`, `flist.txt`, `config.json`, `progress.txt`) → `PRAGMA integrity_check = ok` → IVR 7500 (`IVR-C3FB5442`), очередь 7501 (`QUEUE-4906854F`), маршрут `4950000001 → 7500`, 59 расширений (57 базовых + 2) → повторный экспорт даёт те же количества → конфигурация удалена. Итог: 0 конфигураций.
+- Браузерная проверка боевого HTTPS/CSP (headless Chrome, 16 проверок): вход администратором по паролю из серверного файла, редактор `version 1.0.1` и демо-схема из 8 блоков загружаются, разделы «Конфигурации» (0 из 3), «MikoPBX» (основной образец: 32 таблицы, номеров 57, 8 очередей, 9 маршрутов), «Администрирование» (1 администратор), «Настройки» (3 канала), «Профиль» открываются; JS-исключений, console.error и сетевых сбоев нет.
+
+## 7. Чек-лист эксплуатационной проверки после развёртывания
 
 ```text
-[ ] https://pbx.dgek.ru/api/health -> 200, version 1.0.1
-[ ] HTTP -> HTTPS редирект, валидный сертификат Let's Encrypt
-[ ] Вход admin, смена начального пароля
-[ ] Загружен образец MikoPBX (основной)
-[ ] Создан пользователь, назначен сервер, проверена изоляция
-[ ] Экспорт TAR для конфигурации -> 200 application/x-tar
-[ ] REST API v3: тест сервера (для реальной MikoPBX)
-[ ] Уведомления: тест email / Mattermost / webhook по настроенным каналам
-[ ] Резервная копия SQLite + env
-[ ] Yandex Browser открывает https://pbx.dgek.ru
+[x] https://pbx.dgek.ru/api/health -> 200, version 1.0.1
+[x] HTTP -> HTTPS редирект, валидный сертификат Let's Encrypt, dry-run renewal
+[x] Вход admin по начальному паролю; смена начального пароля — за пользователем
+[x] Загружен образец MikoPBX (основной)
+[ ] Создан пользователь, назначен сервер, проверена изоляция (проверено на локальном стенде; в бою — по мере создания)
+[x] Экспорт TAR для тестовой конфигурации -> 200 application/x-tar, целостный дамп, идемпотентно
+[ ] REST API v3: тест реальной MikoPBX (в автотестах — мок API)
+[ ] Уведомления: тест email / Mattermost / webhook по настроенным каналам (каналы по умолчанию выключены)
+[ ] Резервная копия SQLite + env (настроить регламент)
+[x] В Yandex Browser открыто новое окно со страницей входа https://pbx.dgek.ru (пароль в браузере не вводился: вход выполняет пользователь по данным из `/root/mikocfg-admin.txt` на .32)
 ```
