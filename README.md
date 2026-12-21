@@ -92,8 +92,11 @@ mikocfg/
   server.py          HTTP API, сессии, CSRF, права, статика
 static/
   index.html         визуальный редактор
+  favicon.ico        фирменная иконка 16/32/48/64 px (подключена в <head>)
   platform.css       платформенный UI
   platform.js        вход, библиотека, MikoPBX, админка, профиль
+scripts/
+  generate_favicon.py  генератор favicon.ico (инструмент разработчика, требует Pillow)
 tests/
   test_api.py        интеграционные тесты backend (8 групп, stdlib unittest)
   test_sample_backup.py  проверка генератора на реальном образце (если образец доступен)

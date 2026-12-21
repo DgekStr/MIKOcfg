@@ -217,6 +217,13 @@ class MikoCfgTests(unittest.TestCase):
     def test_01_health_auth_csrf(self):
         c = ApiClient(self.base)
         st, data = c.json("GET", "/api/health"); self.assertEqual(data["version"], __version__); self.assertEqual(data["name"], "MIKOcfg")
+        # Favicon: корректный ICO с сигнатурой, отдаётся сервисом и подключён в <head>.
+        st, fav_headers, fav_body = c.raw("GET", "/favicon.ico", expect=200)
+        self.assertEqual(fav_body[:4], b"\x00\x00\x01\x00")
+        self.assertTrue(fav_headers.get("Content-Type", "").startswith("image/"))
+        st, _, html_body = c.raw("GET", "/", expect=200)
+        self.assertIn(b'rel="icon"', html_body)
+        self.assertIn(b'href="/favicon.ico"', html_body)
         c.json("GET", "/api/auth/me", expect=401)
         c.json("POST", "/api/auth/login", {"login": "admin", "password": "wrong-password"}, expect=401)
         c.json("POST", "/api/auth/login", {"login": "admin", "password": "AdminTest12345!"}, expect=200)
