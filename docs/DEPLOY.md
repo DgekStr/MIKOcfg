@@ -1,4 +1,4 @@
-# MIKOcfg 1.0.4 — развёртывание и сопровождение
+# MIKOcfg 1.0.5 — развёртывание и сопровождение
 
 ## 1. Площадка
 
@@ -74,7 +74,7 @@ chown root:mikocfg /etc/mikocfg/mikocfg.env
 chmod 640 /etc/mikocfg/mikocfg.env
 
 cat > /root/mikocfg-admin.txt <<EOF
-MIKOcfg 1.0.4 · https://pbx.dgek.ru
+MIKOcfg 1.0.5 · https://pbx.dgek.ru
 Логин администратора: admin
 Пароль администратора: ${ADMIN_PASSWORD}
 Смените пароль после первого входа и удалите этот файл.
@@ -95,7 +95,7 @@ systemctl status mikocfg --no-pager
 curl -fsS http://127.0.0.1:8787/api/health
 ```
 
-Ожидается JSON с `"name":"MIKOcfg","version":"1.0.4"`. Логи: `journalctl -u mikocfg -f`.
+Ожидается JSON с `"name":"MIKOcfg","version":"1.0.5"`. Логи: `journalctl -u mikocfg -f`.
 
 Если сервис не стартует: `journalctl -u mikocfg -n 100 --no-pager`; проверить права `/var/lib/mikocfg` (mikocfg:mikocfg 750), `/etc/mikocfg/mikocfg.env` (root:mikocfg 640), `/opt/mikocfg`.
 
@@ -293,7 +293,7 @@ systemctl start mikocfg
 ## 12. Чек-лист после установки
 
 - [ ] `systemctl is-enabled mikocfg` = enabled; `systemctl is-active mikocfg` = active.
-- [ ] `https://pbx.dgek.ru/api/health` → `version: 1.0.4`, TLS-сертификат валиден, HTTP→HTTPS 301.
+- [ ] `https://pbx.dgek.ru/api/health` → `version: 1.0.5`, TLS-сертификат валиден, HTTP→HTTPS 301.
 - [ ] Вход администратором по паролю из `/root/mikocfg-admin.txt` работает; админ-пароль сохранён в менеджере паролей и сменён в профиле.
 - [ ] Загружен образец MikoPBX и помечен основным.
 - [ ] Создан обычный пользователь, ему назначен сервер MikoPBX; пользователь не видит админ-раздел.

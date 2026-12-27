@@ -1,4 +1,4 @@
-"""Интеграционные тесты MIKOcfg 1.0.4 (stdlib unittest, без внешних библиотек)."""
+"""Интеграционные тесты MIKOcfg 1.0.5 (stdlib unittest, без внешних библиотек)."""
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +15,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -408,6 +408,77 @@ class MockMikoHandler(BaseHTTPRequestHandler):
         merged = {**current, **payload, "id": current["id"]}
         item = self.state.update(kind, rid, merged)
         self.state.calls.append(("PATCH", kind, item)); self._send(200, {"success": True, "data": item})
+
+
+class MockMikoWebHandler(BaseHTTPRequestHandler):
+    """Мини-веб-интерфейс MikoPBX с абсолютными путями и cookie-сессией."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status, body, content_type="text/html; charset=utf-8", extra=None):
+        raw = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        for key, value in (extra or []):
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        cookie = self.headers.get("Cookie") or ""
+        if path == "/":
+            return self._send(200, """<!doctype html><html><head>
+<link rel="stylesheet" href="/admin-cabinet/assets/app.css">
+<script src="/admin-cabinet/assets/app.js"></script></head>
+<body><form action="/admin-cabinet/login" method="post"><input name="login"></form>
+<script>window.globalRootUrl='/admin-cabinet/';</script></body></html>""")
+        if path == "/admin-cabinet/assets/app.css":
+            return self._send(200, "body{background:url(/admin-cabinet/assets/bg.png)}", "text/css")
+        if path == "/admin-cabinet/assets/app.js":
+            return self._send(200, "fetch('/pbxcore/api/v3/auth:login'); var x='/api/v3/extensions';", "application/javascript")
+        if path == "/admin-cabinet/extensions/index":
+            if "refreshToken=ok" not in cookie:
+                self.send_response(302)
+                self.send_header("Location", "/admin-cabinet/session/index")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._send(200, "<!doctype html><html><body><h1>MikoPBX Admin</h1></body></html>")
+        if path == "/admin-cabinet/session/index":
+            return self._send(200, "<!doctype html><html><body><h1>MikoPBX Login</h1></body></html>")
+        if path == "/pbxcore/api/v3/echo":
+            ok = self.headers.get("Authorization") == "Bearer jwt" and "refreshToken=ok" in cookie
+            return self._send(200, json.dumps({"result": ok, "data": {"authorized": ok}}),
+                              "application/json", None if ok else None)
+        return self._send(404, "not found", "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        if path == "/pbxcore/api/v3/auth:login":
+            form = urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
+            login = (form.get("login") or [""])[0]
+            password = (form.get("password") or [""])[0]
+            if login == "admin" and password == "secret":
+                return self._send(
+                    200,
+                    json.dumps({"result": True, "data": {"accessToken": "jwt", "expiresIn": 900,
+                                                         "homePage": "/admin-cabinet/extensions/index"}}),
+                    "application/json",
+                    [("Set-Cookie", "refreshToken=ok; Path=/pbxcore/api/v3; HttpOnly")],
+                )
+            return self._send(401, json.dumps({"result": False, "messages": {"error": ["Invalid login"]}}),
+                              "application/json")
+        if path == "/pbxcore/api/v3/auth:logout":
+            return self._send(200, json.dumps({"result": True}), "application/json",
+                              [("Set-Cookie", "refreshToken=; Path=/pbxcore/api/v3; Max-Age=0; HttpOnly")])
+        return self._send(404, "not found", "text/plain; charset=utf-8")
 
 
 class WebhookCapture(BaseHTTPRequestHandler):
@@ -999,6 +1070,181 @@ class MikoCfgTests(unittest.TestCase):
         items = u.json("GET", "/api/configs")[1]["items"]
         self.assertEqual([i["id"] for i in items if i["is_default"]], [third["item"]["id"]])
         self.assertEqual(items[0]["id"], third["item"]["id"])
+
+    def test_13_web_proxy_rewrites_paths_and_keeps_cookie(self):
+        web = ThreadingHTTPServer(("127.0.0.1", 0), MockMikoWebHandler)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        web_port = web.server_address[1]
+        sid = None
+        try:
+            st, created = self.admin.json("POST", "/api/admin/servers", {
+                "name": "Web mock MikoPBX", "base_url": f"http://127.0.0.1:{web_port}",
+                "web_url": f"http://127.0.0.1:{web_port}", "api_key": "web-test",
+                "verify_tls": False, "enabled": True, "user_ids": [],
+            }, expect=201)
+            sid = created["item"]["id"]
+            base = f"/mikopbx-web/{sid}/"
+
+            st, headers, body = self.admin.raw("GET", base, expect=200)
+            text = body.decode("utf-8")
+            self.assertIn(f'href="{base}admin-cabinet/assets/app.css"', text)
+            self.assertIn(f'src="{base}admin-cabinet/assets/app.js"', text)
+            self.assertIn(f"globalRootUrl='{base}admin-cabinet/'", text)
+            self.assertNotIn('href="/admin-cabinet/', text)
+            self.assertIn("__mikocfgVisibilityPauseInstalled", text)
+            st, _, body = self.admin.raw("GET", base + "admin-cabinet/assets/app.js", expect=200)
+            js = body.decode("utf-8")
+            self.assertIn(f"fetch('{base}pbxcore/api/v3/auth:login')", js)
+            self.assertIn(f"'{base}api/v3/extensions'", js)
+            st, _, body = self.admin.raw("GET", base + "admin-cabinet/assets/app.css", expect=200)
+            self.assertIn(f"url({base}admin-cabinet/assets/bg.png)", body.decode("utf-8"))
+
+            self.user.raw("GET", base, expect=403)
+            form_headers = {"Content-Type": "application/x-www-form-urlencoded"}
+            login_body = urllib.parse.urlencode({"login": "admin", "password": "secret"}).encode()
+            self.admin.raw("POST", base + "pbxcore/api/v3/auth:login", login_body,
+                           {**form_headers, "Origin": "https://evil.example"}, expect=403)
+
+            bad_body = urllib.parse.urlencode({"login": "admin", "password": "wrong"}).encode()
+            st, _, body = self.admin.raw("POST", base + "pbxcore/api/v3/auth:login", bad_body, form_headers, expect=401)
+            self.assertFalse(json.loads(body.decode("utf-8"))["result"])
+
+            st, headers, body = self.admin.raw("POST", base + "pbxcore/api/v3/auth:login", login_body,
+                                               form_headers, expect=200)
+            self.assertNotIn("Set-Cookie", headers)
+            login_data = json.loads(body.decode("utf-8"))
+            self.assertTrue(login_data["result"])
+            self.assertEqual(login_data["data"]["homePage"], base + "admin-cabinet/extensions/index")
+
+            st, _, body = self.admin.raw("GET", base + "admin-cabinet/extensions/index", expect=200)
+            self.assertIn("MikoPBX Admin", body.decode("utf-8"))
+            st, _, body = self.admin.raw("GET", base + "pbxcore/api/v3/echo",
+                                         headers={"Authorization": "Bearer jwt"}, expect=200)
+            self.assertTrue(json.loads(body.decode("utf-8"))["result"])
+
+            self.admin.raw("POST", base + "pbxcore/api/v3/auth:logout", b"", form_headers, expect=200)
+            st, _, body = self.admin.raw("GET", base + "admin-cabinet/extensions/index", expect=200)
+            self.assertIn("MikoPBX Login", body.decode("utf-8"))
+        finally:
+            if sid:
+                try:
+                    self.admin.json("DELETE", f"/api/admin/servers/{sid}", expect=200)
+                except Exception:
+                    pass
+            web.shutdown()
+            web.server_close()
+
+    def test_14_scheduled_report_settings_and_due_run(self):
+        self.admin.json("PUT", "/api/admin/settings", {
+            "notifications": {"email": {
+                "enabled": False, "host": "smtp.example.test", "port": 587, "security": "starttls",
+                "username": "", "password": "", "from": "mikocfg@example.test", "to": "",
+            }},
+            "call_reports": {"enabled": True},
+        })
+        st, settings = self.user.json("GET", "/api/calls/schedule")
+        self.assertTrue(settings["report"]["enabled"])
+        self.assertTrue(settings["report"]["smtp_ready"])
+        self.assertTrue(settings["report"]["available"])
+        self.assertIn(self.server_id, [s["id"] for s in settings["servers"]])
+        self.assertEqual(settings["recipient"], "operator2@example.test")
+        self.assertFalse(settings["schedule"]["enabled"])
+
+        base_payload = {"enabled": True, "server_id": self.server_id, "frequency": "daily",
+                        "send_time": "08:00", "weekday": 1, "day_of_month": 1}
+        self.user.json("PUT", "/api/calls/schedule", {**base_payload, "frequency": "hourly"}, expect=422)
+        self.user.json("PUT", "/api/calls/schedule", {**base_payload, "send_time": "25:99"}, expect=422)
+        self.user.json("PUT", "/api/calls/schedule", {**base_payload, "server_id": 999999}, expect=404)
+        st, saved = self.user.json("PUT", "/api/calls/schedule", base_payload)
+        self.assertTrue(saved["schedule"]["enabled"])
+        self.assertEqual(saved["schedule"]["server_id"], self.server_id)
+        self.assertEqual(saved["schedule"]["send_time"], "08:00")
+
+        con = db.connect()
+        con.execute("UPDATE call_report_schedules SET last_run_date='' WHERE user_id=?", (self.user_id,))
+        con.commit()
+        con.close()
+
+        sent = []
+        def fake_send(cfg, subject, text, **kwargs):
+            sent.append({"subject": subject, "text": text, **kwargs})
+            return True, "Отправлено"
+
+        fixed_now = datetime(2026, 12, 28, 12, 0, 0)
+        with mock.patch.object(notifications, "send_email", side_effect=fake_send):
+            results = server.run_due_call_reports(now=fixed_now)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["user_id"], self.user_id)
+        self.assertEqual(results[0]["status"], "ok", results)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["recipients"], "operator2@example.test")
+        self.assertIn("MIKOcfg · Отчёт о звонках", sent[0]["subject"])
+        self.assertIn("27.12.2026", sent[0]["subject"])
+        self.assertEqual(results[0]["report"]["total"], 2)
+
+        con = db.connect()
+        row = con.execute("SELECT * FROM call_report_schedules WHERE user_id=?", (self.user_id,)).fetchone()
+        con.close()
+        self.assertEqual(row["last_status"], "ok")
+        self.assertEqual(row["last_run_date"], "2026-12-28")
+        self.assertTrue(row["last_sent_at"])
+        self.assertTrue(row["last_attempt_at"])
+
+        with mock.patch.object(notifications, "send_email", side_effect=fake_send):
+            repeat = server.run_due_call_reports(now=fixed_now)
+        self.assertEqual(repeat, [])
+        self.assertEqual(len(sent), 1)
+
+        self.assertTrue(server._report_schedule_due(
+            {"enabled": 1, "frequency": "weekly", "weekday": 1, "send_time": "08:00", "last_run_date": ""},
+            datetime(2026, 12, 28, 8, 0),
+        ))
+        self.assertFalse(server._report_schedule_due(
+            {"enabled": 1, "frequency": "weekly", "weekday": 2, "send_time": "08:00", "last_run_date": ""},
+            datetime(2026, 12, 28, 8, 0),
+        ))
+        self.assertTrue(server._report_schedule_due(
+            {"enabled": 1, "frequency": "monthly", "day_of_month": 28, "send_time": "08:00", "last_run_date": ""},
+            datetime(2026, 12, 28, 8, 0),
+        ))
+        self.assertFalse(server._report_schedule_due(
+            {"enabled": 1, "frequency": "monthly", "day_of_month": 27, "send_time": "08:00", "last_run_date": ""},
+            datetime(2026, 12, 28, 8, 0),
+        ))
+
+        st, disabled = self.user.json("PUT", "/api/calls/schedule", {**base_payload, "enabled": False})
+        self.assertFalse(disabled["schedule"]["enabled"])
+
+    def test_15_calls_require_assigned_server_for_admin_too(self):
+        st, listing = self.admin.json("GET", "/api/servers")
+        mock_server = next(s for s in listing["items"] if s["id"] == self.server_id)
+        self.assertFalse(mock_server["assigned"])
+        st, user_listing = self.user.json("GET", "/api/servers")
+        self.assertTrue(next(s for s in user_listing["items"] if s["id"] == self.server_id)["assigned"])
+
+        self.admin.json("GET", f"/api/calls?server_id={self.server_id}&dateFrom=2026-12-27&dateTo=2026-12-27", expect=403)
+        self.admin.json("GET", f"/api/calls/recording?server_id={self.server_id}&id=156", expect=403)
+        self.admin.json("POST", "/api/calls/report", {"server_id": self.server_id, "period": "day"}, expect=403)
+        st, schedule = self.admin.json("GET", "/api/calls/schedule")
+        self.assertNotIn(self.server_id, [s["id"] for s in schedule["servers"]])
+
+        st, user_calls = self.user.json("GET", f"/api/calls?server_id={self.server_id}&dateFrom=2026-12-27&dateTo=2026-12-27&summary=1")
+        self.assertEqual(len(user_calls["items"]), 2)
+
+        st, me = self.admin.json("GET", "/api/auth/me")
+        admin_id = me["user"]["id"]
+        st, admin_servers = self.admin.json("GET", "/api/admin/servers")
+        server = next(s for s in admin_servers["items"] if s["id"] == self.server_id)
+        user_ids = sorted(set(server.get("user_ids") or []) | {admin_id})
+        st, updated = self.admin.json("PUT", f"/api/admin/servers/{self.server_id}", {"user_ids": user_ids})
+        self.assertIn(admin_id, updated["item"]["user_ids"])
+
+        st, listing = self.admin.json("GET", "/api/servers")
+        self.assertTrue(next(s for s in listing["items"] if s["id"] == self.server_id)["assigned"])
+        st, admin_calls = self.admin.json("GET", f"/api/calls?server_id={self.server_id}&dateFrom=2026-12-27&dateTo=2026-12-27&summary=1")
+        self.assertEqual(len(admin_calls["items"]), 2)
+        st, schedule = self.admin.json("GET", "/api/calls/schedule")
+        self.assertIn(self.server_id, [s["id"] for s in schedule["servers"]])
 
 
 class EmailCompositionTests(unittest.TestCase):

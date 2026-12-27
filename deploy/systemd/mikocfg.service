@@ -1,5 +1,5 @@
 [Unit]
-Description=MIKOcfg 1.0.4 — конструктор маршрутизации и шлюз обмена MikoPBX
+Description=MIKOcfg 1.0.5 — конструктор маршрутизации и шлюз обмена MikoPBX
 Documentation=https://github.com/DgekStr/MIKOcfg
 After=network-online.target
 Wants=network-online.target

@@ -1,4 +1,4 @@
-/* MIKOcfg 1.0.4 — платформенный слой: авторизация, конфигурации, MikoPBX, админка.
+/* MIKOcfg 1.0.5 — платформенный слой: авторизация, конфигурации, MikoPBX, админка.
    Работает рядом с редактором (window.MikoRouting) и обращается к /api/*. */
 (() => {
   'use strict';
@@ -114,7 +114,7 @@
         <div class="pauth-promo">
           <div class="pauth-brandline">
             <span class="pbrand-mark">${icon('logo')}</span>
-            <span class="pbrand-name">MIKOcfg</span><span class="pbrand-ver">1.0.4</span>
+            <span class="pbrand-name">MIKOcfg</span><span class="pbrand-ver">1.0.5</span>
           </div>
           <h1>Маршруты звонков.<br><em>Собрано. Проверено. В MikoPBX.</em></h1>
           <p class="pauth-lead">Визуальный конструктор и защищённый шлюз обмена настройками MikoPBX: соберите схему, проверьте логику, сохраните конфигурацию и перенесите её в телефонную станцию.</p>
@@ -141,14 +141,14 @@
             <div class="pform-error" id="pLoginError" hidden role="alert"></div>
             <button class="pbtn pbtn-primary pbtn-block" id="pLoginSubmit" type="submit" style="margin-top:16px;min-height:43px">${icon('arrow')} Войти в MIKOcfg</button>
             <div class="pauth-note">${icon('info')}<span>Нет доступа или забыли пароль? Обратитесь к администратору MIKOcfg — он создаст учётную запись и назначит серверы MikoPBX.</span></div>
-            <div class="pauth-version">Версия 1.0.4 · MikoPBX ready · pbx.dgek.ru</div>
+            <div class="pauth-version">Версия 1.0.5 · MikoPBX ready · pbx.dgek.ru</div>
           </form>
         </div>
       </div>
     </section>
 
     <header class="pbar" id="pBar" hidden>
-      <div class="pbar-brand"><span class="pbar-logo">${icon('logo')}</span><span class="pbar-name">MIKOcfg</span><span class="pbar-ver">1.0.4</span></div>
+      <div class="pbar-brand"><span class="pbar-logo">${icon('logo')}</span><span class="pbar-name">MIKOcfg</span><span class="pbar-ver">1.0.5</span></div>
       <nav class="pbar-nav" aria-label="Разделы MIKOcfg">
         <button class="pnav-btn" type="button" data-pnav="editor">${icon('layout')}Конструктор</button>
         <button class="pnav-btn" type="button" data-pnav="configs">${icon('configs')}Конфигурации</button>
@@ -192,9 +192,9 @@
     if (state.modalResolve) { const r = state.modalResolve; state.modalResolve = null; r(false); }
   }
 
-  function openModal({ title, subtitle = '', body = '', footer = '', wide = false, onMount = null }) {
+  function openModal({ title, subtitle = '', body = '', footer = '', wide = false, web = false, onMount = null }) {
     const root = $('#pModalRoot');
-    root.innerHTML = `<div class="pmodal${wide ? ' is-wide' : ''}" role="dialog" aria-modal="true" aria-label="${attr(title)}">
+    root.innerHTML = `<div class="pmodal${wide ? ' is-wide' : ''}${web ? ' is-web' : ''}" role="dialog" aria-modal="true" aria-label="${attr(title)}">
       <div class="pmodal-head"><div><h3>${esc(title)}</h3>${subtitle ? `<p>${esc(subtitle)}</p>` : ''}</div><button class="pmodal-close" type="button" data-pclose aria-label="Закрыть">${icon('close')}</button></div>
       <div class="pmodal-body">${body}</div>${footer ? `<div class="pmodal-foot">${footer}</div>` : ''}</div>`;
     root.hidden = false;
@@ -531,8 +531,8 @@
     const userCards = state.servers.length ? state.servers.map((s) => `<article class="pcard pcard-pad">
       <div class="pcard-head"><div style="min-width:0"><h3 class="pcard-title" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${icon('server')} ${esc(s.name)} <span class="pbadge ${s.enabled ? 'pbadge-ok' : 'pbadge-muted'}">${s.enabled ? 'доступен' : 'отключён'}</span></h3><p class="pcard-sub">${esc(s.notes || 'Сервер MikoPBX, назначенный вам администратором')}</p></div><span class="pbadge ${s.has_api_key ? 'pbadge-ok' : 'pbadge-warn'}">${icon('key')} API ${s.has_api_key ? 'настроен' : 'без ключа'}</span></div>
       <div class="pitem-sub" style="margin-bottom:12px">API: <span class="pcode">${esc(s.base_url)}/pbxcore/api/v3</span> · Веб-интерфейс: <span class="pcode">${esc(s.web_url)}</span> · TLS-проверка: ${s.verify_tls ? 'включена' : 'отключена'}</div>
-      <div class="prow"><a class="pbtn pbtn-primary pbtn-sm" href="${attr(s.web_url)}" target="_blank" rel="noopener noreferrer">${icon('external')} Открыть WEB-интерфейс</a><button class="pbtn pbtn-ghost pbtn-sm" type="button" data-sact="test-user" data-id="${s.id}">${icon('refresh')} Проверить API</button><button class="pbtn pbtn-soft pbtn-sm" type="button" data-sact="pull" data-id="${s.id}" ${s.enabled ? '' : 'disabled'}>${icon('download')} Загрузить из MikoPBX</button></div>
-      <p class="phint" style="margin-top:10px">«Загрузить из MikoPBX» создаст новую конфигурацию в вашей библиотеке по текущим IVR-меню, очередям и входящим маршрутам станции.</p>
+      <div class="prow"><button class="pbtn pbtn-primary pbtn-sm" type="button" data-sact="open-web" data-id="${s.id}" ${s.enabled ? '' : 'disabled'}>${icon('external')} Открыть WEB-интерфейс</button><button class="pbtn pbtn-ghost pbtn-sm" type="button" data-sact="test-user" data-id="${s.id}">${icon('refresh')} Проверить API</button><button class="pbtn pbtn-soft pbtn-sm" type="button" data-sact="pull" data-id="${s.id}" ${s.enabled ? '' : 'disabled'}>${icon('download')} Загрузить из MikoPBX</button></div>
+      <p class="phint" style="margin-top:10px">«Открыть WEB-интерфейс» открывает MikoPBX через прокси MIKOcfg — работает, даже если станция за firewall. «Загрузить из MikoPBX» создаст новую конфигурацию в вашей библиотеке по текущим IVR-меню, очередям и входящим маршрутам станции.</p>
     </article>`).join('') : `<div class="pempty"><div class="pempty-icon">${icon('server')}</div><h3>Серверы MikoPBX пока не назначены</h3><p>Администратор MIKOcfg добавляет MikoPBX в локальной сети и выдаёт пользователям доступ по API. После назначения здесь появятся кнопки открытия веб-интерфейса, проверки API и загрузки настроек.</p></div>`;
 
     let adminHTML = '';
@@ -569,6 +569,19 @@
       toast(`Образец «${data.item.name}» загружен: ${data.item.tables_count} таблиц, ${data.item.extensions_count} внутренних номеров.`, 'success', 4500);
       await loadServersView();
     } catch (e) { toast(e.message, 'error', 5500); btn.disabled = false; btn.innerHTML = old; }
+  }
+
+  function openWebInterface(id) {
+    const server = state.servers.find((s) => s.id === Number(id)) || state.adminServers.find((s) => s.id === Number(id));
+    const name = server?.name || `#${id}`;
+    const url = `/mikopbx-web/${Number(id)}/`;
+    return openModal({
+      title: `Веб-интерфейс MikoPBX · ${name}`,
+      subtitle: 'Страница открыта через прокси MIKOcfg — так она доступна, даже если станция находится за firewall. MikoPBX может периодически обновлять данные; закройте окно после работы.',
+      body: `<div class="pweb-wrap"><iframe id="pMikoWebFrame" class="pweb-frame" src="${url}" title="Веб-интерфейс MikoPBX" allow="clipboard-read; clipboard-write"></iframe></div>`,
+      footer: `<div class="left"><span class="phint">Прямой адрес станции: <span class="pcode">${esc(server?.web_url || '')}</span>. Если он недоступен из вашей сети, используйте это окно.</span></div><a class="pbtn pbtn-ghost" href="${url}" target="_blank" rel="noopener noreferrer">Открыть в новой вкладке</a><button class="pbtn pbtn-primary" type="button" data-pclose>Закрыть</button>`,
+      web: true
+    });
   }
 
   async function openServerModal(server = null) {
@@ -611,6 +624,7 @@
     const btn = e.target.closest('[data-sact]'); if (!btn) return;
     const act = btn.dataset.sact, id = btn.dataset.id;
     if (act === 'refresh-view') return loadServersView();
+    if (act === 'open-web') return openWebInterface(id);
     if (act === 'add-server') return openServerModal(null);
     if (act === 'edit-server') return openServerModal(state.adminServers.find((s) => s.id === Number(id)));
     if (act === 'open-baseline') {
@@ -802,7 +816,7 @@
     renderCallsView();
     try {
       const data = await api('/api/servers');
-      cv.servers = data.items || [];
+      cv.servers = (data.items || []).filter((s) => s.assigned !== false && s.enabled !== false);
       if (!cv.servers.length) {
         cv.serverId = null; cv.items = []; cv.pagination = null; cv.summary = null;
         cv.report = { enabled: false, smtp_ready: false, available: false, recipient: '' };
@@ -960,12 +974,13 @@
   function renderCallsView() {
     const wrap = $('#pv-calls'); if (!wrap) return;
     const cv = state.callView;
+    const isAdmin = state.user?.role === 'admin';
     const head = `<div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Журнал MikoPBX</p><h1 class="pv-title">Звонки</h1><p class="pv-sub">Кто звонил, когда и откуда — журнал CDR выбранной станции. Фильтруйте по периоду, источнику, назначению, DID, статусу и поиску, слушайте записи и скачивайте их через защищённый прокси MIKOcfg.</p></div><div class="pv-actions"><button class="pbtn pbtn-ghost" type="button" data-call-act="refresh">${icon('refresh')} Обновить</button></div></div>`;
     if (!cv.servers.length) {
       let body = '';
       if (cv.loading) body = `<div class="pcard pcard-pad pcalls-loading">${icon('refresh')} Получаем список доступных серверов MikoPBX…</div>`;
       else if (cv.error) body = `<div class="pform-error">${esc(cv.error)}</div><div class="prow" style="margin-top:12px"><button class="pbtn pbtn-primary" type="button" data-call-act="reload-servers">${icon('refresh')} Повторить</button><button class="pbtn pbtn-ghost" type="button" data-call-act="go-servers">${icon('server')} Открыть MikoPBX</button></div>`;
-      else body = `<div class="pempty"><div class="pempty-icon">${icon('phone')}</div><h3>Нет доступных серверов MikoPBX</h3><p>Администратор MIKOcfg назначает пользователю серверы, по которым можно смотреть журнал звонков и слушать записи. После назначения вернитесь на эту вкладку.</p><button class="pbtn pbtn-primary" type="button" data-call-act="go-servers">${icon('server')} Перейти к MikoPBX</button></div>`;
+      else body = `<div class="pempty"><div class="pempty-icon">${icon('phone')}</div><h3>${isAdmin ? 'MikoPBX не подключена к вашей учётной записи' : 'Нет доступных серверов MikoPBX'}</h3><p>${isAdmin ? 'Журнал звонков пуст, пока MikoPBX не подключена. Откройте раздел MikoPBX → «Серверы MikoPBX» → «Изменить» и отметьте себя в списке доступа.' : 'Администратор MIKOcfg назначает пользователю серверы, по которым можно смотреть журнал звонков и слушать записи. После назначения вернитесь на эту вкладку.'}</p><button class="pbtn pbtn-primary" type="button" data-call-act="go-servers">${isAdmin ? `${icon('plus')} Подключить MikoPBX` : `${icon('server')} Перейти к MikoPBX`}</button></div>`;
       wrap.innerHTML = `<div class="pv-wrap">${head}${body}</div>`;
       return;
     }
@@ -1306,7 +1321,7 @@
     wrap.innerHTML = `<div class="pv-wrap"><div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Системные параметры</p><h1 class="pv-title">Настройки MIKOcfg</h1><p class="pv-sub">Глобальные лимиты копий конфигураций и каналы уведомлений. Секреты (пароли SMTP, webhook-адреса) шифруются на сервере и никогда не возвращаются в браузер в открытом виде.</p></div><div class="pv-actions"><button class="pbtn pbtn-primary" type="button" id="pSettingsSave">${icon('save')} Сохранить настройки</button></div></div>
       <form id="pSettingsForm" autocomplete="off">
         <div class="psec"><div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">${icon('configs')} Копии конфигураций</h4><p class="pcard-sub">Общий лимит — сколько конфигураций (включая копии) может хранить один пользователь. Персональный лимит задаётся в карточке пользователя.</p></div></div><div class="pform-grid"><div class="pfield"><label class="plabel" for="pSetCopyLimit">Лимит копий по умолчанию <small>1–100</small></label><input class="pinput" id="pSetCopyLimit" type="number" min="1" max="100" step="1" required value="${st.config_copy_limit}"></div><div class="pfield"><label class="plabel" for="pSetExtStart">Начальный внутренний номер для IVR/очередей <small>100–99999</small></label><input class="pinput" id="pSetExtStart" type="number" min="100" max="99999" step="1" required value="${st.mikopbx_extension_start}"></div></div></div></div>
-        <div class="psec"><div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">${icon('mail')} Отчёты о звонках на email</h4><p class="pcard-sub">Пользователи смогут отправлять отчёт по звонкам на свой email из вкладки «Звонки». Используется SMTP-сервер из блока «Электронная почта» ниже; включать канал уведомлений необязательно — достаточно заполнить сервер, порт и отправителя.</p></div><label class="pswitch" title="Разрешить отчёты о звонках"><input type="checkbox" id="pReportEnabled" ${st.call_reports?.enabled ? 'checked' : ''}><span></span></label></div>
+        <div class="psec"><div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">${icon('mail')} Отчёты о звонках на email</h4><p class="pcard-sub">Пользователи смогут отправлять отчёт по звонкам вручную из вкладки «Звонки» и настроить регулярную отправку в профиле: ежедневно, раз в неделю или раз в месяц. Используется SMTP-сервер из блока «Электронная почта» ниже; включать канал уведомлений необязательно — достаточно заполнить сервер, порт и отправителя.</p></div><label class="pswitch" title="Разрешить отчёты о звонках"><input type="checkbox" id="pReportEnabled" ${st.call_reports?.enabled ? 'checked' : ''}><span></span></label></div>
           <div class="pcallout">${icon('info')}<span>${n.email.host && n.email.from ? `Почтовый сервер: <span class="pcode">${esc(n.email.host)}:${esc(n.email.port)}</span> · отправитель <span class="pcode">${esc(n.email.from)}</span>` : 'Почтовый сервер пока не заполнен. Укажите SMTP-сервер, порт и отправителя в блоке «Электронная почта» — без этого отчёты не отправляются.'}</span></div></div></div>
         <div class="psec"><div class="psec-head"><div><h2 class="psec-title">${icon('webhook')} Уведомления</h2><p class="psec-sub">Каждое событие (сохранение, копирование, экспорт, применение, создание пользователя) отправляется во все включённые каналы. Кнопка «Проверить» сначала сохраняет форму, затем отправляет тестовое сообщение.</p></div></div>
           <div class="pnotify-grid">${notifChannelHTML('email', n.email, 'Электронная почта', 'mail', 'Письма о событиях и SMTP для отчётов')}${notifChannelHTML('mattermost', n.mattermost, 'Mattermost', 'chat', 'Входящий webhook канала')}${notifChannelHTML('webhook', n.webhook, 'Произвольный webhook', 'webhook', 'HTTP POST с JSON события')}</div>
@@ -1342,22 +1357,109 @@
   // ── Профиль и смена пароля ───────────────────────────────────────────────
   async function loadProfileView() {
     const wrap = $('#pv-profile');
-    try { const me = await api('/api/auth/me'); applyUser(me.user); renderProfileView(wrap, me.user); }
+    try {
+      const [me, schedule] = await Promise.all([api('/api/auth/me'), api('/api/calls/schedule')]);
+      applyUser(me.user); renderProfileView(wrap, me.user, schedule);
+    }
     catch (e) { wrap.innerHTML = `<div class="pv-wrap"><div class="pform-error">${esc(e.message)}</div></div>`; }
   }
 
-  function renderProfileView(wrap, u) {
+  function renderProfileView(wrap, u, schedData = {}) {
     wrap.innerHTML = `<div class="pv-wrap"><div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Учётная запись</p><h1 class="pv-title">Профиль и безопасность</h1><p class="pv-sub">Измените ФИО, email и пароль. Логин и роль назначает администратор; при смене пароля все остальные активные сессии завершаются.</p></div></div>
       <div class="pform-grid" style="align-items:start"><div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">${icon('user')} Личные данные</h4><p class="pcard-sub">${esc(u.username)} · ${u.role === 'admin' ? 'администратор' : 'пользователь'} · создан ${esc(fmtDate(u.created_at, false))}</p></div><span class="pbadge ${u.role === 'admin' ? 'pbadge-admin' : 'pbadge-user'}">${u.role === 'admin' ? 'администратор' : 'пользователь'}</span></div>
         <form id="pProfileForm" class="pstack" autocomplete="off"><div class="pfield"><label class="plabel" for="pProfName">ФИО</label><input class="pinput" id="pProfName" type="text" maxlength="120" value="${attr(u.full_name || '')}" placeholder="Иван Иванов"></div><div class="pfield"><label class="plabel" for="pProfEmail">Email</label><input class="pinput" id="pProfEmail" type="email" required maxlength="254" value="${attr(u.email)}"></div><p class="phint">Логин: <span class="pcode">${esc(u.username)}</span> · последний вход: ${esc(fmtDate(u.last_login_at))}</p><div class="pform-error" id="pProfError" hidden></div><div class="pform-ok" id="pProfOk" hidden></div><button class="pbtn pbtn-primary" type="submit" id="pProfSubmit">${icon('save')} Сохранить профиль</button></form></div>
         <div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">${icon('key')} Смена пароля</h4><p class="pcard-sub">Минимум 10 символов, буквы и цифры. Не используйте пароль от других сервисов.</p></div></div>
         <form id="pPasswordForm" class="pstack" autocomplete="off"><div class="pfield"><label class="plabel" for="pPwdCurrent">Текущий пароль</label><input class="pinput" id="pPwdCurrent" type="password" autocomplete="current-password" required></div><div class="pfield"><label class="plabel" for="pPwdNew">Новый пароль</label><input class="pinput" id="pPwdNew" type="password" autocomplete="new-password" minlength="10" required placeholder="От 10 символов, буквы и цифры"></div><div class="pfield"><label class="plabel" for="pPwdRepeat">Повторите новый пароль</label><input class="pinput" id="pPwdRepeat" type="password" autocomplete="new-password" minlength="10" required></div><div class="pform-error" id="pPwdError" hidden></div><div class="pform-ok" id="pPwdOk" hidden></div><button class="pbtn pbtn-soft" type="submit" id="pPwdSubmit">${icon('shieldCheck')} Изменить пароль</button></form></div></div></div>`;
+    const sched = schedData?.schedule || {};
+    const schedServers = Array.isArray(schedData?.servers) ? schedData.servers : [];
+    const schedReport = schedData?.report || {};
+    const schedEmail = u.email || schedData?.recipient || '';
+    const schedDisabled = schedServers.length ? '' : 'disabled';
+    const frequencyOptions = [['daily', 'Ежедневно'], ['weekly', 'Раз в неделю'], ['monthly', 'Раз в месяц']]
+      .map(([value, label]) => `<option value="${value}" ${String(sched.frequency || 'daily') === value ? 'selected' : ''}>${label}</option>`).join('');
+    const weekdayNames = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+    const weekdayOptions = weekdayNames.map((name, index) => `<option value="${index + 1}" ${Number(sched.weekday || 1) === index + 1 ? 'selected' : ''}>${name}</option>`).join('');
+    const serverOptions = schedServers.map((s) => `<option value="${s.id}" ${Number(sched.server_id) === s.id ? 'selected' : ''}>${esc(s.name)}${s.enabled ? '' : ' (отключён)'}</option>`).join('');
+    const scheduleFrequency = String(sched.frequency || 'daily');
+    const periodHint = scheduleFrequency === 'weekly'
+      ? 'Отчёт формируется за последние 7 дней (по состоянию на вчера).'
+      : scheduleFrequency === 'monthly'
+        ? 'Отчёт формируется за последние 30 дней (по состоянию на вчера).'
+        : 'Отчёт формируется за предыдущий день.';
+    let schedWarning = '';
+    if (!schedReport.enabled) schedWarning = `<div class="pcallout">${icon('info')}<span>Администратор ещё не включил отправку отчётов о звонках на email.</span></div>`;
+    else if (!schedReport.smtp_ready) schedWarning = `<div class="pcallout">${icon('info')}<span>Почтовый сервер для отчётов ещё не настроен администратором MIKOcfg.</span></div>`;
+    else if (!schedServers.length) schedWarning = `<div class="pcallout">${icon('info')}<span>Вам пока не назначен ни один сервер MikoPBX.</span></div>`;
+    const lastStatus = sched.last_status === 'ok' && sched.last_sent_at
+      ? `Последняя отправка: ${esc(fmtDate(sched.last_sent_at))}`
+      : sched.last_status === 'error'
+        ? `Последняя ошибка: ${esc(sched.last_error || 'неизвестная')} (${esc(fmtDate(sched.last_attempt_at))})`
+        : 'Автоматическая отправка ещё не выполнялась.';
+    const scheduleCard = `<div class="pcard pcard-pad" style="grid-column:1/-1">
+      <div class="pcard-head"><div><h4 class="pcard-title">${icon('mail')} Автоматические отчёты о звонках</h4><p class="pcard-sub">Письмо с отчётом будет отправляться на email из профиля по расписанию. Время — по серверу MIKOcfg${schedData.timezone ? ` (${esc(schedData.timezone)})` : ''}.</p></div></div>
+      ${schedWarning}
+      <form id="pReportSchedForm" class="pstack" autocomplete="off">
+        <label class="pcheck-row"><input type="checkbox" id="pReportSchedEnabled" ${sched.enabled ? 'checked' : ''} ${schedDisabled}><span>Отправлять отчёт автоматически</span></label>
+        <div class="pform-grid" style="margin-top:10px">
+          <div class="pfield span-2"><label class="plabel" for="pReportSchedServer">Сервер MikoPBX</label><select class="pselect" id="pReportSchedServer" ${schedDisabled}>${serverOptions || '<option value="">Нет назначенных серверов</option>'}</select></div>
+          <div class="pfield"><label class="plabel" for="pReportSchedFreq">Частота</label><select class="pselect" id="pReportSchedFreq" ${schedDisabled}>${frequencyOptions}</select></div>
+          <div class="pfield"><label class="plabel" for="pReportSchedTime">Время отправки</label><input class="pinput" id="pReportSchedTime" type="time" value="${attr(sched.send_time || '08:00')}" ${schedDisabled}></div>
+          <div class="pfield" id="pReportSchedWeekdayWrap"><label class="plabel" for="pReportSchedWeekday">День недели</label><select class="pselect" id="pReportSchedWeekday" ${schedDisabled}>${weekdayOptions}</select></div>
+          <div class="pfield" id="pReportSchedDayWrap"><label class="plabel" for="pReportSchedDay">День месяца <small>1–31</small></label><input class="pinput" id="pReportSchedDay" type="number" min="1" max="31" step="1" value="${attr(sched.day_of_month || 1)}" ${schedDisabled}></div>
+        </div>
+        <p class="phint" id="pReportSchedPeriodHint">${periodHint}</p>
+        <p class="phint">Получатель: <span class="pcode" id="pReportRecipient">${esc(schedEmail)}</span> · ${lastStatus}</p>
+        <div class="pform-error" id="pReportSchedError" hidden></div>
+        <div class="pform-ok" id="pReportSchedOk" hidden></div>
+        <button class="pbtn pbtn-primary" type="submit" id="pReportSchedSubmit" ${schedDisabled}>${icon('save')} Сохранить расписание</button>
+      </form>
+    </div>`;
+    const profileGrid = wrap.querySelector('.pform-grid');
+    if (profileGrid) profileGrid.insertAdjacentHTML('beforeend', scheduleCard);
+    const scheduleForm = $('#pReportSchedForm', wrap);
+    if (scheduleForm) {
+      const frequencySelect = $('#pReportSchedFreq', wrap);
+      const syncFrequencyFields = () => {
+        const value = frequencySelect.value;
+        $('#pReportSchedWeekdayWrap', wrap).hidden = value !== 'weekly';
+        $('#pReportSchedDayWrap', wrap).hidden = value !== 'monthly';
+        $('#pReportSchedPeriodHint', wrap).textContent = value === 'weekly'
+          ? 'Отчёт формируется за последние 7 дней (по состоянию на вчера).'
+          : value === 'monthly'
+            ? 'Отчёт формируется за последние 30 дней (по состоянию на вчера).'
+            : 'Отчёт формируется за предыдущий день.';
+      };
+      frequencySelect.addEventListener('change', syncFrequencyFields);
+      syncFrequencyFields();
+      scheduleForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const err = $('#pReportSchedError', wrap), ok = $('#pReportSchedOk', wrap);
+        err.hidden = true; ok.hidden = true;
+        const btn = $('#pReportSchedSubmit', wrap); btn.disabled = true;
+        const old = btn.innerHTML; btn.innerHTML = 'Сохраняем…';
+        try {
+          await api('/api/calls/schedule', { method: 'PUT', body: {
+            enabled: $('#pReportSchedEnabled', wrap).checked,
+            server_id: Number($('#pReportSchedServer', wrap).value || 0),
+            frequency: frequencySelect.value,
+            send_time: $('#pReportSchedTime', wrap).value,
+            weekday: Number($('#pReportSchedWeekday', wrap).value || 1),
+            day_of_month: Number($('#pReportSchedDay', wrap).value || 1)
+          } });
+          ok.textContent = 'Расписание сохранено.'; ok.hidden = false;
+          toast('Расписание отчётов сохранено.', 'success');
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+        btn.disabled = false; btn.innerHTML = old;
+      });
+    }
     $('#pProfileForm', wrap).addEventListener('submit', async (e) => {
       e.preventDefault(); const err = $('#pProfError'), ok = $('#pProfOk'); err.hidden = true; ok.hidden = true;
       const btn = $('#pProfSubmit'); btn.disabled = true; const old = btn.innerHTML; btn.innerHTML = 'Сохраняем…';
       try {
         const res = await api('/api/auth/profile', { method: 'PUT', body: { full_name: $('#pProfName').value.trim(), email: $('#pProfEmail').value.trim() } });
-        applyUser(res.user); ok.textContent = 'Профиль сохранён.'; ok.hidden = false; toast('Профиль обновлён.', 'success');
+        applyUser(res.user);
+        const recipient = $('#pReportRecipient', wrap); if (recipient) recipient.textContent = res.user.email;
+        ok.textContent = 'Профиль сохранён.'; ok.hidden = false; toast('Профиль обновлён.', 'success');
       } catch (ex) { err.textContent = ex.message; err.hidden = false; } btn.disabled = false; btn.innerHTML = old;
     });
     $('#pPasswordForm', wrap).addEventListener('submit', async (e) => {

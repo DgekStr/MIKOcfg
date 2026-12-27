@@ -1,22 +1,31 @@
-"""MIKOcfg 1.0.4 — HTTP-сервер, REST API и статический web-интерфейс.
+"""MIKOcfg 1.0.5 — HTTP-сервер, REST API и статический web-интерфейс.
 
 Только стандартная библиотека Python 3.12+: sqlite3, http.server, urllib, smtplib.
 """
 from __future__ import annotations
 
 import hashlib
+import gzip
+import html
+import http.client
+import calendar
 import json
 import math
 import mimetypes
 import os
 import re
 import secrets
+import ssl
 import sys
 import tempfile
+import threading
+import time
 import traceback
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+import zlib
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +36,23 @@ ALLOWED_NODE_TYPES = {"start", "condition", "ivr", "queue", "extension", "extern
 EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 LOGIN_FAILURES: dict[str, list[float]] = {}
+WEB_PROXY_PREFIX = "/mikopbx-web/"
+WEB_PROXY_ROOTS = ("/admin-cabinet/", "/pbxcore/", "/api/", "/sounds/", "/storage/")
+WEB_PROXY_ROOTS_RE = re.compile("|".join(re.escape(root) for root in WEB_PROXY_ROOTS))
+WEB_PROXY_JARS: dict[tuple[str, int], dict[str, str]] = {}
+WEB_PROXY_LOCK = threading.Lock()
+WEB_PROXY_POOL: dict[tuple, list] = {}
+WEB_PROXY_POOL_LOCK = threading.Lock()
+WEB_PROXY_POOL_MAX = 8
+WEB_PROXY_VISIBILITY_SCRIPT = (
+    "<script>(function(){if(window.__mikocfgVisibilityPauseInstalled)return;"
+    "window.__mikocfgVisibilityPauseInstalled=true;"
+    "var nativeSetInterval=window.setInterval;"
+    "window.setInterval=function(fn,delay){var args=Array.prototype.slice.call(arguments,2);"
+    "return nativeSetInterval(function(){if(!document.hidden)return fn.apply(this,args);},delay);};})();</script>"
+)
+REPORT_SCHEDULE_FREQUENCIES = ("daily", "weekly", "monthly")
+REPORT_SCHEDULE_PERIODS = {"daily": "day", "weekly": "week", "monthly": "month"}
 
 
 class ApiError(Exception):
@@ -197,11 +223,11 @@ def _server_public(row, con=None, with_key_flag=True) -> dict:
     return out
 
 
-def _accessible_server(con, user_row, server_id: int, require_enabled=True):
+def _accessible_server(con, user_row, server_id: int, require_enabled=True, require_assigned=False):
     row = con.execute("SELECT * FROM mikopbx_servers WHERE id=?", (server_id,)).fetchone()
     if not row:
         raise ApiError(404, "Сервер MikoPBX не найден.")
-    if user_row["role"] != "admin":
+    if user_row["role"] != "admin" or require_assigned:
         allowed = con.execute("SELECT 1 FROM user_servers WHERE user_id=? AND server_id=?", (user_row["id"], server_id)).fetchone()
         if not allowed:
             raise ApiError(403, "Вам не назначен доступ к этому серверу MikoPBX.")
@@ -213,6 +239,151 @@ def _accessible_server(con, user_row, server_id: int, require_enabled=True):
 def _make_client(server_row) -> mikopbx.MikoPBXClient:
     key = security.decrypt_secret(server_row["api_key_enc"]) if server_row["api_key_enc"] else ""
     return mikopbx.MikoPBXClient(server_row["base_url"], key, bool(server_row["verify_tls"]))
+
+
+def _web_prefix(server_id: int) -> str:
+    return f"{WEB_PROXY_PREFIX}{server_id}/"
+
+
+def _web_cookie_header(token_hash: str, server_id: int) -> str:
+    with WEB_PROXY_LOCK:
+        jar = WEB_PROXY_JARS.get((token_hash, server_id)) or {}
+        return "; ".join(f"{name}={value}" for name, value in jar.items())
+
+
+def _web_store_cookies(token_hash: str, server_id: int, set_cookies: list[str]) -> None:
+    if not set_cookies:
+        return
+    key = (token_hash, server_id)
+    with WEB_PROXY_LOCK:
+        jar = WEB_PROXY_JARS.setdefault(key, {})
+        for header in set_cookies:
+            parts = [part.strip() for part in str(header).split(";")]
+            if not parts or "=" not in parts[0]:
+                continue
+            name, value = parts[0].split("=", 1)
+            name, value = name.strip(), value.strip()
+            if not name:
+                continue
+            expired = not value
+            for attr in parts[1:]:
+                low = attr.lower()
+                if low.startswith("max-age="):
+                    try:
+                        expired = int(attr.split("=", 1)[1].strip()) <= 0
+                    except Exception:
+                        pass
+                elif low.startswith("expires="):
+                    try:
+                        expired = parsedate_to_datetime(attr.split("=", 1)[1].strip()) <= datetime.now(timezone.utc)
+                    except Exception:
+                        pass
+            if expired:
+                jar.pop(name, None)
+            else:
+                jar[name] = value
+        if not jar:
+            WEB_PROXY_JARS.pop(key, None)
+
+
+def _web_clear_session(token_hash: str) -> None:
+    with WEB_PROXY_LOCK:
+        for key in [key for key in WEB_PROXY_JARS if key[0] == token_hash]:
+            WEB_PROXY_JARS.pop(key, None)
+
+
+def _web_clear_server(server_id: int) -> None:
+    with WEB_PROXY_LOCK:
+        for key in [key for key in WEB_PROXY_JARS if key[1] == server_id]:
+            WEB_PROXY_JARS.pop(key, None)
+
+
+def _web_pool_key(parsed, verify_tls: bool) -> tuple:
+    return (parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80), bool(verify_tls))
+
+
+def _web_take_connection(key: tuple):
+    with WEB_PROXY_POOL_LOCK:
+        pool = WEB_PROXY_POOL.get(key) or []
+        if pool:
+            return pool.pop()
+    return None
+
+
+def _web_return_connection(key: tuple, conn) -> bool:
+    with WEB_PROXY_POOL_LOCK:
+        pool = WEB_PROXY_POOL.setdefault(key, [])
+        if len(pool) < WEB_PROXY_POOL_MAX:
+            pool.append(conn)
+            return True
+    try:
+        conn.close()
+    except Exception:
+        pass
+    return False
+
+
+def _web_close_pool() -> None:
+    with WEB_PROXY_POOL_LOCK:
+        connections = [conn for pool in WEB_PROXY_POOL.values() for conn in pool]
+        WEB_PROXY_POOL.clear()
+    for conn in connections:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _web_make_connection(parsed, verify_tls: bool):
+    if parsed.scheme == "https":
+        context = ssl.create_default_context()
+        if not verify_tls:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        return http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=30, context=context)
+    return http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=30)
+
+
+def _web_inject_visibility_pause(text: str) -> str:
+    if "__mikocfgVisibilityPauseInstalled" in text:
+        return text
+    match = re.search(r"</body\s*>", text, re.I)
+    if match:
+        return text[:match.start()] + WEB_PROXY_VISIBILITY_SCRIPT + text[match.start():]
+    return text + WEB_PROXY_VISIBILITY_SCRIPT
+
+
+def _rewrite_web_text(text: str, prefix: str, origins: list[str]) -> str:
+    if not text:
+        return text
+    marker = "\x00MIKOPBX_PROXY_PREFIX\x00"
+    text = text.replace(prefix, marker)
+    for origin in origins:
+        text = text.replace(origin + "/", marker)
+    text = WEB_PROXY_ROOTS_RE.sub(lambda match: prefix + match.group(0).lstrip("/"), text)
+    return text.replace(marker, prefix)
+
+
+def _rewrite_web_location(location: str, prefix: str, origins: list[str]) -> str:
+    if not location:
+        return location
+    if location.startswith(prefix):
+        return location
+    if location.startswith("//"):
+        rest = location[2:]
+        host, _, suffix = rest.partition("/")
+        for origin in origins:
+            if host == urllib.parse.urlsplit(origin).netloc:
+                return prefix + suffix.lstrip("/")
+        return location
+    for origin in origins:
+        if location == origin:
+            return prefix
+        if location.startswith(origin + "/"):
+            return prefix + location[len(origin) + 1:]
+    if location.startswith("/") and not location.startswith("//"):
+        return prefix + location.lstrip("/")
+    return location
 
 
 def _query_value(query: dict, key: str, default: str = "") -> str:
@@ -235,6 +406,249 @@ def _extension_start(con) -> int:
         return max(100, int(db.get_setting(con, "mikopbx_extension_start", 7500)))
     except Exception:
         return 7500
+
+
+def _accessible_report_servers(con, user_row) -> list[dict]:
+    rows = con.execute(
+        "SELECT s.* FROM mikopbx_servers s JOIN user_servers us ON us.server_id=s.id "
+        "WHERE us.user_id=? ORDER BY s.id",
+        (user_row["id"],),
+    ).fetchall()
+    return [{"id": row["id"], "name": row["name"], "enabled": bool(row["enabled"])} for row in rows]
+
+
+def _report_schedule_due(schedule, now: datetime, check_last_run: bool = True) -> bool:
+    if not _bool_value(schedule["enabled"]):
+        return False
+    today = now.date()
+    if check_last_run and str(schedule["last_run_date"] or "") == today.isoformat():
+        return False
+    frequency = str(schedule["frequency"] or "daily")
+    if frequency == "daily":
+        due_day = True
+    elif frequency == "weekly":
+        due_day = today.isoweekday() == int(schedule["weekday"] or 1)
+    elif frequency == "monthly":
+        last_day = calendar.monthrange(today.year, today.month)[1]
+        due_day = today.day == min(int(schedule["day_of_month"] or 1), last_day)
+    else:
+        return False
+    if not due_day:
+        return False
+    try:
+        hour, minute = [int(part) for part in str(schedule["send_time"] or "08:00").split(":", 1)]
+    except Exception:
+        hour, minute = 8, 0
+    return now.hour > hour or (now.hour == hour and now.minute >= minute)
+
+
+def _report_schedule_public(row) -> dict:
+    if not row:
+        return {
+            "enabled": False, "server_id": None, "frequency": "daily", "send_time": "08:00",
+            "weekday": 1, "day_of_month": 1, "last_run_date": "", "last_attempt_at": "",
+            "last_sent_at": "", "last_status": "", "last_error": "",
+        }
+    return {
+        "enabled": bool(row["enabled"]), "server_id": row["server_id"],
+        "frequency": row["frequency"], "send_time": row["send_time"],
+        "weekday": row["weekday"], "day_of_month": row["day_of_month"],
+        "last_run_date": row["last_run_date"], "last_attempt_at": row["last_attempt_at"],
+        "last_sent_at": row["last_sent_at"], "last_status": row["last_status"],
+        "last_error": row["last_error"],
+    }
+
+
+def _report_schedule_payload(con, user_row) -> dict:
+    row = con.execute("SELECT * FROM call_report_schedules WHERE user_id=?", (user_row["id"],)).fetchone()
+    report = notifications.public_call_report_settings(con)
+    report["available"] = bool(report.get("enabled") and report.get("smtp_ready"))
+    now_local = datetime.now()
+    offset = now_local.astimezone().strftime("%z")
+    tz_label = f"UTC{offset[:3]}:{offset[3:]}" if re.fullmatch(r"[+-]\d{4}", offset) else (now_local.astimezone().strftime("%Z") or "local")
+    return {
+        "ok": True,
+        "schedule": _report_schedule_public(row),
+        "servers": _accessible_report_servers(con, user_row),
+        "report": report,
+        "recipient": str(user_row["email"] or ""),
+        "server_time": now_local.isoformat(timespec="seconds"),
+        "timezone": tz_label,
+    }
+
+
+def _send_call_report(con, user_row, server_row, data: dict, *, today: date | None = None,
+                      audit_action: str = "calls.report", ip: str = "") -> dict:
+    if not notifications.call_reports_enabled(con):
+        raise ApiError(403, "Администратор не включил отправку отчётов о звонках на email.")
+    if not notifications.call_report_smtp_ready(con):
+        raise ApiError(409, "Почтовый сервер для отчётов не настроен администратором MIKOcfg.")
+    recipient = str(user_row["email"] or "").strip()
+    if not _email_ok(recipient):
+        raise ApiError(409, "В профиле пользователя не указан корректный email.")
+    try:
+        report_data = calls.apply_report_period(data, today=today)
+        filters = calls.parse_filters(report_data)
+    except ValueError as exc:
+        raise ApiError(422, str(exc))
+    filters["grouped"] = True
+    filters["limit"] = calls.SUMMARY_BATCH
+    filters["offset"] = 0
+    client = _make_client(server_row)
+    try:
+        collected = calls.collect_calls(client, filters, max_groups=reports.REPORT_MAX_GROUPS)
+    except mikopbx.MikoPBXError as exc:
+        raise _miko_api_error(exc, "Не удалось получить журнал звонков для отчёта")
+    summary = calls.summarize_items(collected["items"], collected["total"], True, reports.REPORT_MAX_GROUPS)
+    report = reports.build_call_report(server_row["name"], filters, collected, summary, recipient)
+    email_cfg = notifications.load_notification_config(con)["email"]
+    ok, detail = notifications.send_email(
+        email_cfg, report["subject"], report["text"], recipients=recipient,
+        html=report["html"], attachments=report["attachments"],
+    )
+    notifications.log_delivery(con, "email", "calls.report", ok, detail)
+    db.audit(con, user_row["id"], audit_action,
+             f"server #{server_row['id']} {filters['dateFrom']}..{filters['dateTo']} -> {recipient}: {'ok' if ok else 'error'}",
+             ip)
+    con.commit()
+    if not ok:
+        raise ApiError(502, f"Не удалось отправить отчёт: {detail}")
+    return {
+        "ok": True,
+        "message": f"Отчёт отправлен на {recipient}",
+        "recipient": recipient,
+        "server": {"id": server_row["id"], "name": server_row["name"]},
+        "period": report_data.get("period"),
+        "dateFrom": filters["dateFrom"],
+        "dateTo": filters["dateTo"],
+        "total": collected["total"],
+        "scanned": collected["scanned"],
+        "truncated": collected["truncated"],
+        "summary": summary,
+    }
+
+
+def _save_report_schedule(con, user_row, data: dict, ip: str = "") -> dict:
+    if not isinstance(data, dict):
+        raise ApiError(422, "Ожидается JSON-объект расписания отчётов.")
+    enabled = _bool_value(data.get("enabled"))
+    frequency = str(data.get("frequency") or "daily").strip().lower()
+    if frequency not in REPORT_SCHEDULE_FREQUENCIES:
+        raise ApiError(422, "Частота должна быть daily, weekly или monthly.")
+    send_time = str(data.get("send_time") or "08:00").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", send_time):
+        raise ApiError(422, "Время отправки должно быть в формате ЧЧ:ММ.")
+    try:
+        weekday = int(data.get("weekday") or 1)
+    except Exception:
+        weekday = 0
+    if not 1 <= weekday <= 7:
+        raise ApiError(422, "День недели должен быть от 1 (понедельник) до 7 (воскресенье).")
+    try:
+        day_of_month = int(data.get("day_of_month") or 1)
+    except Exception:
+        day_of_month = 0
+    if not 1 <= day_of_month <= 31:
+        raise ApiError(422, "День месяца должен быть от 1 до 31.")
+    raw_sid = str(data.get("server_id") or "").strip()
+    if not raw_sid.isdigit():
+        raise ApiError(422, "Выберите сервер MikoPBX для отчёта.")
+    server = _accessible_server(con, user_row, int(raw_sid), require_enabled=enabled, require_assigned=True)
+    if enabled:
+        if not notifications.call_reports_enabled(con):
+            raise ApiError(409, "Администратор не включил отправку отчётов о звонках на email.")
+        if not notifications.call_report_smtp_ready(con):
+            raise ApiError(409, "Почтовый сервер для отчётов не настроен администратором MIKOcfg.")
+        if not _email_ok(str(user_row["email"] or "")):
+            raise ApiError(409, "Укажите корректный email в профиле.")
+    existing = con.execute("SELECT * FROM call_report_schedules WHERE user_id=?", (user_row["id"],)).fetchone()
+    now = datetime.now()
+    today = now.date().isoformat()
+    last_run_date = str(existing["last_run_date"] or "") if existing else ""
+    candidate = {"enabled": True, "frequency": frequency, "send_time": send_time,
+                 "weekday": weekday, "day_of_month": day_of_month, "last_run_date": ""}
+    if enabled and last_run_date != today and _report_schedule_due(candidate, now, check_last_run=False):
+        last_run_date = today
+    stamp = db.now_iso()
+    if existing:
+        con.execute(
+            "UPDATE call_report_schedules SET server_id=?, enabled=?, frequency=?, send_time=?, weekday=?, "
+            "day_of_month=?, last_run_date=?, updated_at=? WHERE user_id=?",
+            (server["id"], 1 if enabled else 0, frequency, send_time, weekday, day_of_month, last_run_date, stamp, user_row["id"]),
+        )
+    else:
+        con.execute(
+            "INSERT INTO call_report_schedules(user_id, server_id, enabled, frequency, send_time, weekday, "
+            "day_of_month, last_run_date, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (user_row["id"], server["id"], 1 if enabled else 0, frequency, send_time, weekday, day_of_month,
+             last_run_date, stamp, stamp),
+        )
+    db.audit(con, user_row["id"], "calls.schedule.update",
+             f"enabled={enabled} freq={frequency} time={send_time} server #{server['id']}", ip)
+    con.commit()
+    return con.execute("SELECT * FROM call_report_schedules WHERE user_id=?", (user_row["id"],)).fetchone()
+
+
+def _record_report_schedule_attempt(con, user_id: int, run_date: str, status: str, error: str = "") -> None:
+    now = db.now_iso()
+    con.execute(
+        "UPDATE call_report_schedules SET last_run_date=?, last_attempt_at=?, "
+        "last_sent_at=CASE WHEN ?='ok' THEN ? ELSE last_sent_at END, last_status=?, last_error=?, updated_at=? "
+        "WHERE user_id=?",
+        (run_date, now, status, now, status, str(error or "")[:1000], now, user_id),
+    )
+    con.commit()
+
+
+def run_due_call_reports(now: datetime | None = None) -> list[dict]:
+    now = now or datetime.now()
+    today = now.date().isoformat()
+    con = db.connect()
+    try:
+        rows = con.execute(
+            "SELECT s.* FROM call_report_schedules s JOIN users u ON u.id=s.user_id "
+            "WHERE s.enabled=1 AND u.is_active=1 ORDER BY s.id"
+        ).fetchall()
+        due = [row["user_id"] for row in rows if _report_schedule_due(row, now)]
+    finally:
+        con.close()
+    results = []
+    for user_id in due:
+        con = db.connect()
+        try:
+            schedule = con.execute("SELECT * FROM call_report_schedules WHERE user_id=?", (user_id,)).fetchone()
+            if not schedule or not _bool_value(schedule["enabled"]):
+                continue
+            user_row = con.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            if not user_row or not user_row["is_active"]:
+                continue
+            status, error, result = "ok", "", None
+            try:
+                server_row = _accessible_server(con, user_row, int(schedule["server_id"]), require_assigned=True)
+                period = REPORT_SCHEDULE_PERIODS.get(str(schedule["frequency"] or "daily"), "day")
+                result = _send_call_report(
+                    con, user_row, server_row, {"period": period}, today=now.date() - timedelta(days=1),
+                    audit_action="calls.report.scheduled", ip="scheduler",
+                )
+            except ApiError as exc:
+                status, error = "error", exc.message
+            except Exception as exc:
+                status, error = "error", f"Внутренняя ошибка: {exc}"
+                sys.stderr.write("MIKOcfg report scheduler error: %s\n%s\n" % (exc, traceback.format_exc()))
+            _record_report_schedule_attempt(con, user_id, today, status, error)
+            results.append({"user_id": user_id, "status": status, "error": error, "report": result})
+        finally:
+            con.close()
+    return results
+
+
+def _call_report_scheduler_loop() -> None:
+    while True:
+        try:
+            run_due_call_reports()
+        except Exception as exc:
+            sys.stderr.write("MIKOcfg report scheduler loop error: %s\n%s\n" % (exc, traceback.format_exc()))
+        time.sleep(30)
 
 
 def _baseline_raw(con, baseline_id):
@@ -272,6 +686,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── базовые ответы ───────────────────────────────────────────────────────
     def log_message(self, fmt, *args):
+        if str(getattr(self, "path", "")).startswith(WEB_PROXY_PREFIX):
+            return
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
 
     def _headers(self, status, content_type, length, extra=None):
@@ -435,7 +851,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query)
         try:
-            if path.startswith("/api/"):
+            if path.startswith(WEB_PROXY_PREFIX):
+                self._proxy_mikopbx_web(method, path, parsed.query)
+            elif path.startswith("/api/"):
                 self._dispatch_api(method, path, query)
             elif method in ("GET", "HEAD"):
                 self._serve_static(path)
@@ -450,6 +868,208 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._error(500, "Внутренняя ошибка сервера MIKOcfg.")
             except Exception:
+                pass
+
+    def _web_error(self, status: int, message: str, wants_json: bool = False):
+        if wants_json:
+            return self.send_json(status, {"result": False, "messages": {"error": [message]}})
+        body = (
+            "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>Веб-интерфейс MikoPBX</title></head>"
+            "<body style=\"margin:0;padding:32px;background:#0d1320;color:#e8eefb;font:14px/1.6 system-ui,sans-serif\">"
+            "<div style=\"max-width:560px;margin:8vh auto;padding:24px;border:1px solid rgba(255,255,255,.14);border-radius:16px;background:#151d30\">"
+            f"<h2 style=\"margin:0 0 10px;font-size:20px\">Веб-интерфейс MikoPBX недоступен</h2>"
+            f"<p style=\"margin:0;color:#a9b7d2\">{html.escape(message)}</p></div></body></html>"
+        ).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _proxy_mikopbx_web(self, method: str, path: str, query_string: str):
+        wants_json = (
+            "/pbxcore/" in path or "/api/" in path
+            or self.headers.get("X-Requested-With") == "XMLHttpRequest"
+            or "application/json" in (self.headers.get("Accept") or "").lower()
+        )
+        match = re.match(r"^/mikopbx-web/(\d+)(?:/(.*))?$", path)
+        if not match:
+            return self._web_error(404, "Некорректный адрес веб-прокси MikoPBX.", wants_json)
+        sid = int(match.group(1))
+        rest = match.group(2) or ""
+        if any(part == ".." for part in rest.split("/")) or "\\" in rest:
+            return self._web_error(400, "Недопустимый путь в веб-прокси MikoPBX.", wants_json)
+        if not rest and not path.endswith("/"):
+            location = _web_prefix(sid) + (("?" + query_string) if query_string else "")
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        con = db.connect()
+        try:
+            sess = self._auth(con)
+            server = _accessible_server(con, sess["user"], sid)
+            token_hash = sess["session"]["token_hash"]
+        except ApiError as exc:
+            self._web_error(exc.status, exc.message, wants_json)
+            return
+        finally:
+            con.close()
+
+        origin_header = self.headers.get("Origin")
+        if origin_header:
+            origin_host = urllib.parse.urlsplit(origin_header).netloc
+            allowed_hosts = {self.headers.get("Host", ""), urllib.parse.urlsplit(config.PUBLIC_URL).netloc}
+            if origin_host not in allowed_hosts:
+                return self._web_error(403, "Запрос к веб-интерфейсу MikoPBX отклонён: недопустимый Origin.", wants_json)
+
+        web_url = server["web_url"] or server["base_url"]
+        parsed = urllib.parse.urlsplit(str(web_url))
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return self._web_error(409, "Для этого сервера не настроен корректный веб-адрес MikoPBX.", wants_json)
+
+        prefix = _web_prefix(sid)
+        base_path = parsed.path.rstrip("/")
+        relative = rest.lstrip("/")
+        target_path = (base_path + "/" + relative) if relative else (base_path + "/")
+        if query_string:
+            target_path += "?" + query_string
+
+        body = None
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            body = self.rfile.read(length) if length > 0 else b""
+
+        skip_request = {
+            "host", "cookie", "content-length", "accept-encoding", "origin", "referer", "connection",
+            "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding",
+            "upgrade", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-forwarded-port", "x-real-ip",
+        }
+        out_headers = {key: value for key, value in self.headers.items() if key.lower() not in skip_request}
+        out_headers["Host"] = parsed.netloc
+        out_headers["Accept-Encoding"] = "identity"
+        out_headers["Connection"] = "keep-alive"
+        out_headers["Origin"] = f"{parsed.scheme}://{parsed.netloc}"
+        out_headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}{base_path}/"
+        cookie = _web_cookie_header(token_hash, sid)
+        if cookie:
+            out_headers["Cookie"] = cookie
+        if body is not None:
+            out_headers["Content-Length"] = str(len(body))
+
+        pool_key = _web_pool_key(parsed, bool(server["verify_tls"]))
+        conn = None
+        for attempt in range(2):
+            reused = False
+            conn = _web_take_connection(pool_key)
+            if conn is not None:
+                reused = True
+            else:
+                conn = _web_make_connection(parsed, bool(server["verify_tls"]))
+            try:
+                conn.request(method, target_path, body=body, headers=out_headers)
+                response = conn.getresponse()
+                status = response.status
+                response_headers = response.getheaders()
+                raw_body = response.read()
+                will_close = bool(response.will_close)
+                break
+            except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    continue
+                sys.stderr.write(f"MIKOcfg web proxy: сервер #{sid}: {exc}\n")
+                return self._web_error(502, "Не удалось подключиться к веб-интерфейсу MikoPBX. Проверьте доступность станции.", wants_json)
+            except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                sys.stderr.write(f"MIKOcfg web proxy: сервер #{sid}: {exc}\n")
+                return self._web_error(502, "Не удалось подключиться к веб-интерфейсу MikoPBX. Проверьте доступность станции.", wants_json)
+        if conn is None:
+            return self._web_error(502, "Не удалось подключиться к веб-интерфейсу MikoPBX.", wants_json)
+        if will_close:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        else:
+            _web_return_connection(pool_key, conn)
+
+        set_cookies, content_type, content_encoding = [], "", ""
+        for key, value in response_headers:
+            low = key.lower()
+            if low == "set-cookie":
+                set_cookies.append(value)
+            elif low == "content-type":
+                content_type = value
+            elif low == "content-encoding":
+                content_encoding = value.lower().strip()
+        _web_store_cookies(token_hash, sid, set_cookies)
+
+        decompressed = False
+        if content_encoding in ("gzip", "deflate"):
+            try:
+                raw_body = gzip.decompress(raw_body) if content_encoding == "gzip" else zlib.decompress(raw_body)
+                decompressed = True
+            except Exception:
+                decompressed = False
+        content_lower = content_type.lower()
+        textual = (
+            content_lower.startswith("text/")
+            or any(token in content_lower for token in ("javascript", "json", "xml", "svg"))
+        )
+        origins = [f"http://{parsed.netloc}", f"https://{parsed.netloc}", f"//{parsed.netloc}"]
+        if textual and status != 206 and (not content_encoding or decompressed):
+            charset = "utf-8"
+            charset_match = re.search(r"charset=([\w.-]+)", content_type, re.I)
+            if charset_match:
+                charset = charset_match.group(1)
+            try:
+                text = raw_body.decode(charset, "replace")
+            except LookupError:
+                charset = "utf-8"
+                text = raw_body.decode("utf-8", "replace")
+            text = _rewrite_web_text(text, prefix, origins)
+            if "text/html" in content_lower or "application/xhtml+xml" in content_lower:
+                text = _web_inject_visibility_pause(text)
+            raw_body = text.encode(charset, "replace")
+
+        skip_response = {
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
+            "transfer-encoding", "upgrade", "content-length", "set-cookie",
+        }
+        if decompressed:
+            skip_response.add("content-encoding")
+        self.send_response(status)
+        for key, value in response_headers:
+            low = key.lower()
+            if low in skip_response:
+                continue
+            if low == "location":
+                value = _rewrite_web_location(value, prefix, origins)
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(raw_body)))
+        self.end_headers()
+        if method != "HEAD":
+            try:
+                self.wfile.write(raw_body)
+            except (BrokenPipeError, ConnectionResetError):
                 pass
 
     def _dispatch_api(self, method: str, path: str, query: dict):
@@ -489,6 +1109,7 @@ class Handler(BaseHTTPRequestHandler):
 
             if method == "POST" and path == "/api/auth/logout":
                 sess = self._auth(con, csrf=True)
+                _web_clear_session(sess["session"]["token_hash"])
                 con.execute("DELETE FROM sessions WHERE token_hash=?", (sess["session"]["token_hash"],))
                 con.commit()
                 return self.send_json(200, {"ok": True}, [self._session_cookie_header("", 0)])
@@ -660,7 +1281,17 @@ class Handler(BaseHTTPRequestHandler):
                     rows = con.execute("SELECT * FROM mikopbx_servers ORDER BY name, id").fetchall()
                 else:
                     rows = con.execute("SELECT s.* FROM mikopbx_servers s JOIN user_servers us ON us.server_id=s.id WHERE us.user_id=? ORDER BY s.name, s.id", (sess["user"]["id"],)).fetchall()
-                return self.send_json(200, {"ok": True, "items": [_server_public(r) for r in rows]})
+                assigned_ids = {
+                    r[0] for r in con.execute(
+                        "SELECT server_id FROM user_servers WHERE user_id=?", (sess["user"]["id"],)
+                    ).fetchall()
+                }
+                items = []
+                for row in rows:
+                    item = _server_public(row)
+                    item["assigned"] = row["id"] in assigned_ids
+                    items.append(item)
+                return self.send_json(200, {"ok": True, "items": items})
 
             m = re.fullmatch(r"/api/servers/(\d+)/test", path)
             if m and method == "POST":
@@ -700,6 +1331,12 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/calls/report" and method == "POST":
                 return self._calls_report(con, self._json_body())
+
+            if path == "/api/calls/schedule" and method in ("GET", "HEAD"):
+                return self._report_schedule_get(con)
+
+            if path == "/api/calls/schedule" and method == "PUT":
+                return self._report_schedule_put(con, self._json_body())
 
             # ── Администрирование ─────────────────────────────────────────
             if path == "/api/admin/users" and method in ("GET", "HEAD"):
@@ -758,6 +1395,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(404, "Сервер MikoPBX не найден.")
                     con.execute("DELETE FROM mikopbx_servers WHERE id=?", (sid,))
                     con.commit()
+                    _web_clear_server(sid)
                     return self.send_json(200, {"ok": True})
 
             m = re.fullmatch(r"/api/admin/servers/(\d+)/test", path)
@@ -865,7 +1503,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(422, "Укажите сервер MikoPBX (server_id).")
         if not raw_sid.isdigit():
             raise ApiError(422, "Некорректный идентификатор сервера MikoPBX.")
-        return _accessible_server(con, user, int(raw_sid))
+        return _accessible_server(con, user, int(raw_sid), require_assigned=True)
 
     def _calls_list(self, con, query: dict):
         sess = self._auth(con)
@@ -965,54 +1603,21 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(422, "Укажите сервер MikoPBX (server_id).")
         if not raw_sid.isdigit():
             raise ApiError(422, "Некорректный идентификатор сервера MikoPBX.")
-        server = _accessible_server(con, sess["user"], int(raw_sid))
-        if not notifications.call_reports_enabled(con):
-            raise ApiError(403, "Администратор не включил отправку отчётов о звонках на email.")
-        if not notifications.call_report_smtp_ready(con):
-            raise ApiError(409, "Почтовый сервер для отчётов не настроен администратором MIKOcfg.")
-        recipient = str(sess["user"].get("email") or "").strip()
-        if not _email_ok(recipient):
-            raise ApiError(409, "В профиле пользователя не указан корректный email.")
-        try:
-            report_data = calls.apply_report_period(data)
-            filters = calls.parse_filters(report_data)
-        except ValueError as exc:
-            raise ApiError(422, str(exc))
-        filters["grouped"] = True
-        filters["limit"] = calls.SUMMARY_BATCH
-        filters["offset"] = 0
-        client = _make_client(server)
-        try:
-            collected = calls.collect_calls(client, filters, max_groups=reports.REPORT_MAX_GROUPS)
-        except mikopbx.MikoPBXError as exc:
-            raise _miko_api_error(exc, "Не удалось получить журнал звонков для отчёта")
-        summary = calls.summarize_items(collected["items"], collected["total"], True, reports.REPORT_MAX_GROUPS)
-        report = reports.build_call_report(server["name"], filters, collected, summary, recipient)
-        email_cfg = notifications.load_notification_config(con)["email"]
-        ok, detail = notifications.send_email(
-            email_cfg, report["subject"], report["text"], recipients=recipient,
-            html=report["html"], attachments=report["attachments"],
-        )
-        notifications.log_delivery(con, "email", "calls.report", ok, detail)
-        db.audit(con, sess["user"]["id"], "calls.report",
-                 f"server #{server['id']} {filters['dateFrom']}..{filters['dateTo']} -> {recipient}: {'ok' if ok else 'error'}",
-                 self._ip())
-        con.commit()
-        if not ok:
-            raise ApiError(502, f"Не удалось отправить отчёт: {detail}")
-        return self.send_json(200, {
-            "ok": True,
-            "message": f"Отчёт отправлен на {recipient}",
-            "recipient": recipient,
-            "server": {"id": server["id"], "name": server["name"]},
-            "period": report_data.get("period"),
-            "dateFrom": filters["dateFrom"],
-            "dateTo": filters["dateTo"],
-            "total": collected["total"],
-            "scanned": collected["scanned"],
-            "truncated": collected["truncated"],
-            "summary": summary,
-        })
+        server = _accessible_server(con, sess["user"], int(raw_sid), require_assigned=True)
+        result = _send_call_report(con, sess["user"], server, data, ip=self._ip())
+        return self.send_json(200, result)
+
+    def _report_schedule_get(self, con):
+        sess = self._auth(con)
+        user_row = con.execute("SELECT * FROM users WHERE id=?", (sess["user"]["id"],)).fetchone()
+        return self.send_json(200, _report_schedule_payload(con, user_row))
+
+    def _report_schedule_put(self, con, data: dict):
+        sess = self._auth(con, csrf=True)
+        user_row = con.execute("SELECT * FROM users WHERE id=?", (sess["user"]["id"],)).fetchone()
+        _save_report_schedule(con, user_row, data, self._ip())
+        user_row = con.execute("SELECT * FROM users WHERE id=?", (sess["user"]["id"],)).fetchone()
+        return self.send_json(200, _report_schedule_payload(con, user_row))
 
     def _send_recording(self, method: str, raw: bytes, content_type: str, filename: str, download: bool):
         total = len(raw)
@@ -1341,6 +1946,7 @@ class Handler(BaseHTTPRequestHandler):
                     con.execute("INSERT OR IGNORE INTO user_servers(user_id, server_id) VALUES(?,?)", (uid, sid))
         db.audit(con, sess["user"]["id"], "server.update", f"#{sid} {name}", self._ip())
         con.commit()
+        _web_clear_server(sid)
         row = con.execute("SELECT * FROM mikopbx_servers WHERE id=?", (sid,)).fetchone()
         return self.send_json(200, {"ok": True, "item": _server_public(row, con)})
 
@@ -1448,6 +2054,10 @@ class MikoServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def server_close(self):
+        _web_close_pool()
+        super().server_close()
+
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
         if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
@@ -1470,6 +2080,8 @@ def main() -> None:
         sys.stderr.write(f"Создан администратор: {admin['username']}.\n")
         if admin.get("generated"):
             sys.stderr.write(f"Начальный пароль сохранён в {config.DATA_DIR / 'admin-initial.txt'}\n")
+    threading.Thread(target=_call_report_scheduler_loop, name="mikocfg-report-scheduler", daemon=True).start()
+    sys.stderr.write("Планировщик регулярных отчётов о звонках запущен (проверка каждые 30 секунд).\n")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
