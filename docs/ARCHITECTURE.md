@@ -1,4 +1,4 @@
-# MIKOcfg 1.0.3 — архитектура и API
+# MIKOcfg 1.0.4 — архитектура и API
 
 ## 1. Компоненты
 
@@ -96,6 +96,7 @@ WAL включён при инициализации. Соединения со�
 | POST | `/api/configs` | `{name,description,graph}`; проверка квоты; 409 при превышении |
 | GET | `/api/configs/{id}` | Полная конфигурация с `graph` и рассчитанным `plan` |
 | PUT | `/api/configs/{id}` | Обновление, `revision+1`, старая версия в `config_versions` |
+| PUT | `/api/configs/{id}/default` | `{is_default}` — отметить/снять конфигурацию по умолчанию у владельца; при отметке остальные сбрасываются |
 | POST | `/api/configs/{id}/copy` | Копия с именем «… (копия)», проверка квоты |
 | DELETE | `/api/configs/{id}` | Удалить (каскадно ревизии) |
 | GET | `/api/configs/{id}/exchange-plan` | План обмена и предупреждения |
@@ -154,7 +155,7 @@ WAL включён при инициализации. Соединения со�
 Событие → все включённые каналы (последовательно в фоновом потоке; тест канала — синхронно):
 - Email: SMTP-хост, порт, режим (`none` / `starttls` / `ssl`), логин/пароль (необязательны), From, To (несколько адресов через запятую); `smtplib`, `EmailMessage`.
 - Mattermost: POST JSON `{"text": "...", "channel": "...", "username": "..."}` на URL входящего webhook.
-- Произвольный webhook: POST JSON `{"source":"MIKOcfg","version":"1.0.3","event":"...","message":"...","data":{...},"timestamp":"..."}`; заголовки `X-MIKOcfg-Event`, `X-MIKOcfg-Secret`.
+- Произвольный webhook: POST JSON `{"source":"MIKOcfg","version":"1.0.4","event":"...","message":"...","data":{...},"timestamp":"..."}`; заголовки `X-MIKOcfg-Event`, `X-MIKOcfg-Secret`.
 
 События: `config.saved`, `config.copied`, `config.exported`, `config.applied`, `config.imported`, `user.created`. Тест использует событие `test`. Каждая попытка пишется в `notification_log` (канал, событие, ok/error, детали). Ошибки каналов не прерывают основной запрос пользователя и не раскрывают секреты.
 

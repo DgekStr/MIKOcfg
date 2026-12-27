@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  MIKOcfg 1.0.3 · Визуальный конструктор и шлюз обмена настройками MikoPBX.
+  MIKOcfg 1.0.4 · Визуальный конструктор и шлюз обмена настройками MikoPBX.
   Выбрана библиотека jsPlumb Community Edition 2.15.6 (CDN), а не Rete.js:
   jsPlumb — компактный UMD-скрипт без сборки и React, который работает локально
   по file://, даёт перетаскивание блоков, якоря портов, bezier-связи, стрелки
@@ -13,8 +13,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#090c16">
-  <meta name="description" content="MIKOcfg 1.0.3 — визуальный конструктор маршрутизации звонков и обмен настройками MikoPBX.">
-  <title>MIKOcfg 1.0.3 — конструктор маршрутов и обмен настройками MikoPBX</title>
+  <meta name="description" content="MIKOcfg 1.0.4 — визуальный конструктор маршрутизации звонков и обмен настройками MikoPBX.">
+  <title>MIKOcfg 1.0.4 — конструктор маршрутов и обмен настройками MikoPBX</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/manrope@5.2.8/index.css">
@@ -4640,8 +4640,10 @@
 
   // Публичный фасад для отладки и интеграции (не заменяет DOM-интерфейс).
   window.MikoRouting = Object.freeze({
-    version: '1.0.3',
+    version: '1.0.4',
     isReady: () => state.ready,
+    isDemo: () => Boolean(state.isDemo),
+    loadDemo: () => openDemoFromEmpty(),
     getSchema: () => IO.toExportObject(),
     validate: () => Validation.validate(),
     importJSON: (text) => IO.importFromText(text),

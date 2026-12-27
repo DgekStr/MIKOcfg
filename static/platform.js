@@ -1,4 +1,4 @@
-/* MIKOcfg 1.0.3 — платформенный слой: авторизация, конфигурации, MikoPBX, админка.
+/* MIKOcfg 1.0.4 — платформенный слой: авторизация, конфигурации, MikoPBX, админка.
    Работает рядом с редактором (window.MikoRouting) и обращается к /api/*. */
 (() => {
   'use strict';
@@ -114,7 +114,7 @@
         <div class="pauth-promo">
           <div class="pauth-brandline">
             <span class="pbrand-mark">${icon('logo')}</span>
-            <span class="pbrand-name">MIKOcfg</span><span class="pbrand-ver">1.0.3</span>
+            <span class="pbrand-name">MIKOcfg</span><span class="pbrand-ver">1.0.4</span>
           </div>
           <h1>Маршруты звонков.<br><em>Собрано. Проверено. В MikoPBX.</em></h1>
           <p class="pauth-lead">Визуальный конструктор и защищённый шлюз обмена настройками MikoPBX: соберите схему, проверьте логику, сохраните конфигурацию и перенесите её в телефонную станцию.</p>
@@ -141,14 +141,14 @@
             <div class="pform-error" id="pLoginError" hidden role="alert"></div>
             <button class="pbtn pbtn-primary pbtn-block" id="pLoginSubmit" type="submit" style="margin-top:16px;min-height:43px">${icon('arrow')} Войти в MIKOcfg</button>
             <div class="pauth-note">${icon('info')}<span>Нет доступа или забыли пароль? Обратитесь к администратору MIKOcfg — он создаст учётную запись и назначит серверы MikoPBX.</span></div>
-            <div class="pauth-version">Версия 1.0.3 · MikoPBX ready · pbx.dgek.ru</div>
+            <div class="pauth-version">Версия 1.0.4 · MikoPBX ready · pbx.dgek.ru</div>
           </form>
         </div>
       </div>
     </section>
 
     <header class="pbar" id="pBar" hidden>
-      <div class="pbar-brand"><span class="pbar-logo">${icon('logo')}</span><span class="pbar-name">MIKOcfg</span><span class="pbar-ver">1.0.3</span></div>
+      <div class="pbar-brand"><span class="pbar-logo">${icon('logo')}</span><span class="pbar-name">MIKOcfg</span><span class="pbar-ver">1.0.4</span></div>
       <nav class="pbar-nav" aria-label="Разделы MIKOcfg">
         <button class="pnav-btn" type="button" data-pnav="editor">${icon('layout')}Конструктор</button>
         <button class="pnav-btn" type="button" data-pnav="configs">${icon('configs')}Конфигурации</button>
@@ -251,6 +251,8 @@
   function showAuth(message) {
     $('#pAuth').hidden = false; $('#pLoading').hidden = true; $('#pBar').hidden = true;
     document.body.classList.remove('platform-authed');
+    const loginBtn = $('#pLoginSubmit');
+    if (loginBtn) { loginBtn.disabled = false; loginBtn.innerHTML = `${icon('arrow')} Войти в MIKOcfg`; }
     if (message) { const e = $('#pLoginError'); e.textContent = message; e.hidden = false; }
     setTimeout(() => $('#pLoginUser')?.focus(), 80);
   }
@@ -258,8 +260,11 @@
   function updateCurrentChip() {
     const chip = $('#pCurrentConfig');
     if (!chip) return;
-    chip.textContent = state.currentConfig ? state.currentConfig.name : 'Новая конфигурация';
-    chip.title = state.currentConfig ? `Текущая конфигурация: ${state.currentConfig.name}` : 'Текущая схема ещё не сохранена в MIKOcfg';
+    const isDemo = Boolean(window.MikoRouting && typeof window.MikoRouting.isDemo === 'function' && window.MikoRouting.isDemo());
+    chip.textContent = state.currentConfig ? state.currentConfig.name : (isDemo ? 'Пример' : 'Новая конфигурация');
+    chip.title = state.currentConfig
+      ? `Текущая конфигурация: ${state.currentConfig.name}`
+      : (isDemo ? 'Открыт демонстрационный пример' : 'Текущая схема ещё не сохранена в MIKOcfg');
   }
 
   async function ensureEditorReady(timeout = 25000) {
@@ -275,12 +280,13 @@
     throw new Error('Редактор ещё загружается. Попробуйте ещё раз через несколько секунд.');
   }
 
-  async function enterApp(user, csrf, view = 'editor') {
+  async function enterApp(user, csrf, view = 'editor', openStart = false) {
     applyUser(user); state.csrf = csrf;
     document.body.classList.add('platform-authed');
     $('#pAuth').hidden = true; $('#pLoading').hidden = true; $('#pBar').hidden = false;
     updateCurrentChip();
-    await showView(view);
+    if (openStart) await openStartSchema();
+    else await showView(view);
   }
 
   async function showView(view) {
@@ -325,7 +331,8 @@
         <div class="pconfig-top"><span class="pconfig-icon">${icon('layout')}</span><span class="pbadge ${c.blocks > 0 ? 'pbadge-ok' : 'pbadge-muted'}">${c.blocks > 0 ? 'Схема собрана' : 'Пустая'}</span></div>
         <h3 class="pconfig-name">${esc(c.name)}</h3>
         <p class="pconfig-desc ${c.description ? '' : 'is-empty'}">${esc(c.description || 'Без описания')}</p>
-        <div class="pconfig-meta"><span class="pbadge">${c.blocks} блоков</span><span class="pbadge">${c.edges} связей</span><span class="pbadge">ревизия ${c.revision}</span><span class="pbadge pbadge-muted">${esc(fmtDate(c.updated_at))}</span></div>
+        <div class="pconfig-meta"><span class="pbadge">${c.blocks} блоков</span><span class="pbadge">${c.edges} связей</span><span class="pbadge">ревизия ${c.revision}</span>${c.is_default ? '<span class="pbadge pbadge-ok">По умолчанию</span>' : ''}<span class="pbadge pbadge-muted">${esc(fmtDate(c.updated_at))}</span></div>
+        ${state.configs.length > 1 ? `<label class="pcheck-row pconfig-default"><input type="checkbox" data-default-cfg="${c.id}" ${c.is_default ? 'checked' : ''}><span>Конфигурация по умолчанию</span></label>` : ''}
         <div class="pconfig-actions">
           <button class="pbtn pbtn-primary pbtn-sm" type="button" data-cact="open" data-id="${c.id}">${icon('edit')} Открыть</button>
           <button class="pbtn pbtn-soft pbtn-sm" type="button" data-cact="exchange" data-id="${c.id}">${icon('server')} MikoPBX</button>
@@ -353,7 +360,7 @@
     updateCurrentChip(); await showView('editor');
   }
 
-  async function openConfig(id, skipFetch = false) {
+  async function openConfig(id, skipFetch = false, opts = {}) {
     try {
       const data = skipFetch && state._openedItem ? { item: state._openedItem } : await api(`/api/configs/${id}`);
       const item = data.item;
@@ -361,8 +368,48 @@
       window.MikoRouting.importJSON(JSON.stringify(item.graph));
       state.currentConfig = { id: item.id, name: item.name, description: item.description, revision: item.revision, updated_at: item.updated_at };
       updateCurrentChip(); await showView('editor');
-      toast(`Конфигурация «${item.name}» открыта в конструкторе.`, 'success', 2600);
+      if (!opts.silent) toast(`Конфигурация «${item.name}» открыта в конструкторе.`, 'success', 2600);
     } catch (e) { toast(e.message, 'error', 5000); }
+  }
+
+  async function openDemoEditor() {
+    state.currentConfig = null;
+    try {
+      await ensureEditorReady();
+      if (typeof window.MikoRouting.loadDemo === 'function') window.MikoRouting.loadDemo();
+      else window.MikoRouting.importJSON(JSON.stringify({ version: 1, nodes: [], edges: [] }));
+    } catch (e) { toast(e.message, 'error', 5000); return; }
+    updateCurrentChip();
+    await showView('editor');
+  }
+
+  async function openStartSchema() {
+    let items = [];
+    try {
+      const data = await api('/api/configs');
+      state.configs = data.items || [];
+      state.configUsed = data.used || 0;
+      state.configLimit = data.limit || 3;
+      items = state.configs;
+    } catch (e) {
+      toast(`Не удалось загрузить конфигурации: ${e.message}`, 'error', 5000);
+    }
+    const chosen = items.find((c) => c.is_default) || items[0];
+    if (chosen) {
+      await openConfig(chosen.id, false, { silent: true });
+      return;
+    }
+    await openDemoEditor();
+  }
+
+  async function setDefaultConfig(id, value) {
+    try {
+      await api(`/api/configs/${id}/default`, { method: 'PUT', body: { is_default: Boolean(value) } });
+      toast(value ? 'Конфигурация выбрана по умолчанию.' : 'Отметка «по умолчанию» снята.', 'success', 2400);
+    } catch (e) {
+      toast(e.message, 'error', 5000);
+    }
+    await loadConfigsView();
   }
 
   async function openSaveDialog() {
@@ -1333,7 +1380,7 @@
     try {
       const res = await api('/api/auth/login', { method: 'POST', body: { login: $('#pLoginUser').value.trim(), password: $('#pLoginPass').value }, skipAuthRedirect: true });
       $('#pLoginPass').value = '';
-      await enterApp(res.user, res.csrfToken, 'editor');
+      await enterApp(res.user, res.csrfToken, 'editor', true);
     } catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.innerHTML = old; }
   });
 
@@ -1365,6 +1412,11 @@
     if (act === 'json') return downloadConfigJSON(id);
     if (act === 'exchange') return openExchangeModal(id);
   });
+  $('#pv-configs').addEventListener('change', async (e) => {
+    const box = e.target.closest('input[data-default-cfg]');
+    if (!box) return;
+    await setDefaultConfig(box.dataset.defaultCfg, box.checked);
+  });
   $('#pv-servers').addEventListener('click', onServersClick);
   $('#pv-calls').addEventListener('click', onCallsClick);
   $('#pv-calls').addEventListener('submit', onCallsSubmit);
@@ -1375,7 +1427,7 @@
   (async function init() {
     try {
       const me = await api('/api/auth/me', { skipAuthRedirect: true });
-      await enterApp(me.user, me.csrfToken, 'editor');
+      await enterApp(me.user, me.csrfToken, 'editor', true);
     } catch (e) {
       $('#pLoading').hidden = true;
       showAuth(e.status === 401 ? '' : `Не удалось связаться с сервером MIKOcfg: ${e.message}`);

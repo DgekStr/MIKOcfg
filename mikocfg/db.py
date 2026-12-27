@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS configs (
     payload_json TEXT NOT NULL DEFAULT '{}',
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_configs_owner ON configs(owner_id);
 CREATE TABLE IF NOT EXISTS config_versions (
@@ -157,6 +158,22 @@ def init_db(admin_username: str | None = None, admin_password: str | None = None
     con = connect()
     try:
         con.executescript(SCHEMA)
+        config_columns = {row["name"] for row in con.execute("PRAGMA table_info(configs)")}
+        if "is_default" not in config_columns:
+            con.execute("ALTER TABLE configs ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0")
+            # Для существующих библиотек выбираем последнюю изменённую конфигурацию,
+            # чтобы у пользователя с сохранёнными схемами сразу была конфигурация по умолчанию.
+            owners = con.execute("SELECT DISTINCT owner_id FROM configs").fetchall()
+            for owner in owners:
+                owner_id = owner["owner_id"]
+                if con.execute("SELECT 1 FROM configs WHERE owner_id=? AND is_default=1", (owner_id,)).fetchone():
+                    continue
+                latest = con.execute(
+                    "SELECT id FROM configs WHERE owner_id=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+                    (owner_id,),
+                ).fetchone()
+                if latest:
+                    con.execute("UPDATE configs SET is_default=1 WHERE id=?", (latest["id"],))
         con.execute("PRAGMA journal_mode = WAL")
         ts = now_iso()
         con.execute("INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES(?, ?, ?)",

@@ -1,4 +1,4 @@
-/* MIKOcfg 1.0.3 — платформенный слой: вход, навигация, конфигурации, админка.
+/* MIKOcfg 1.0.4 — платформенный слой: вход, навигация, конфигурации, админка.
    Подключается поверх стилей редактора и переиспользует его палитру и шрифты. */
 
 :root { --pbar-h: 56px; --pbar-bg: rgba(8, 11, 20, 0.96); }
@@ -208,6 +208,7 @@ body[data-platform-view="profile"] #pv-profile { display: block; }
 .pconfig-desc { margin: 0 0 12px; color: #8a98b5; font-size: 10.5px; line-height: 1.55; overflow-wrap: anywhere; }
 .pconfig-desc.is-empty { color: #63708d; font-style: italic; }
 .pconfig-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: auto; margin-bottom: 12px; }
+.pconfig-default { margin: 0 0 10px; }
 .pconfig-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding-top: 11px; border-top: 1px solid rgba(171, 190, 255, 0.08); }
 .pconfig-actions .pbtn { flex: 0 0 auto; }
 .pconfig-actions .grow { flex: 1 1 auto; }

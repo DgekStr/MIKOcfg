@@ -1,4 +1,4 @@
-"""Интеграционные тесты MIKOcfg 1.0.3 (stdlib unittest, без внешних библиотек)."""
+"""Интеграционные тесты MIKOcfg 1.0.4 (stdlib unittest, без внешних библиотек)."""
 from __future__ import annotations
 
 import hashlib
@@ -948,6 +948,57 @@ class MikoCfgTests(unittest.TestCase):
             self.assertEqual(con.execute("SELECT COUNT(*) FROM m_OutWorkTimes").fetchone()[0], 1)
         finally:
             con.close()
+
+    def test_12_default_config_selection(self):
+        a = self.admin
+        a.json("POST", "/api/admin/users", {
+            "username": "defaultuser", "email": "defaultuser@example.test", "full_name": "Пользователь по умолчанию",
+            "role": "user", "password": "DefaultUserPass123", "max_configs": 5,
+        }, expect=201)
+        u = ApiClient(self.base)
+        u.login("defaultuser", "DefaultUserPass123")
+        self.assertEqual(u.json("GET", "/api/configs")[1]["items"], [])
+        graph = {"version": 1, "nodes": [
+            {"id": "n1", "type": "start", "x": 20, "y": 20, "props": {}},
+            {"id": "n2", "type": "ivr", "x": 300, "y": 20, "props": {"items": [{"key": "1", "label": "Продажи"}]}},
+        ], "edges": [{"id": "e1", "from": "n1", "fromPort": "out", "to": "n2", "toPort": "in"}]}
+
+        st, first = u.json("POST", "/api/configs", {"name": "Основная", "graph": graph}, expect=201)
+        self.assertTrue(first["item"]["is_default"])
+        first_id = first["item"]["id"]
+        st, second = u.json("POST", "/api/configs", {"name": "Резервная", "graph": graph}, expect=201)
+        self.assertFalse(second["item"]["is_default"])
+        second_id = second["item"]["id"]
+        self.assertEqual([i["id"] for i in u.json("GET", "/api/configs")[1]["items"] if i["is_default"]], [first_id])
+
+        # Копия не перехватывает отметку по умолчанию у исходной конфигурации.
+        st, copied = u.json("POST", f"/api/configs/{first_id}/copy", {}, expect=201)
+        self.assertFalse(copied["item"]["is_default"])
+        copied_id = copied["item"]["id"]
+        self.assertEqual([i["id"] for i in u.json("GET", "/api/configs")[1]["items"] if i["is_default"]], [first_id])
+
+        st, chosen = u.json("PUT", f"/api/configs/{second_id}/default", {"is_default": True})
+        self.assertTrue(chosen["item"]["is_default"])
+        self.assertEqual([i["id"] for i in u.json("GET", "/api/configs")[1]["items"] if i["is_default"]], [second_id])
+        st, cleared = u.json("PUT", f"/api/configs/{second_id}/default", {"is_default": False})
+        self.assertFalse(cleared["item"]["is_default"])
+        self.assertEqual([i["id"] for i in u.json("GET", "/api/configs")[1]["items"] if i["is_default"]], [])
+
+        # Чужую конфигурацию отметить нельзя.
+        self.user.json("PUT", f"/api/configs/{first_id}/default", {"is_default": True}, expect=404)
+
+        # При удалении конфигурации по умолчанию отметка переходит к последней изменённой.
+        u.json("PUT", f"/api/configs/{first_id}/default", {"is_default": True})
+        u.json("DELETE", f"/api/configs/{first_id}", expect=200)
+        items = u.json("GET", "/api/configs")[1]["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual([i["id"] for i in items if i["is_default"]], [copied_id])
+
+        st, third = u.json("POST", "/api/configs", {"name": "Третья", "graph": graph, "is_default": True}, expect=201)
+        self.assertTrue(third["item"]["is_default"])
+        items = u.json("GET", "/api/configs")[1]["items"]
+        self.assertEqual([i["id"] for i in items if i["is_default"]], [third["item"]["id"]])
+        self.assertEqual(items[0]["id"], third["item"]["id"])
 
 
 class EmailCompositionTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""MIKOcfg 1.0.3 — HTTP-сервер, REST API и статический web-интерфейс.
+"""MIKOcfg 1.0.4 — HTTP-сервер, REST API и статический web-интерфейс.
 
 Только стандартная библиотека Python 3.12+: sqlite3, http.server, urllib, smtplib.
 """
@@ -146,6 +146,20 @@ def _cfg_limit(con, user_row) -> int:
     return db.get_config_copy_limit(con)
 
 
+def _bool_value(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _set_default_config(con, owner_id: int, cfg_id: int, value: bool) -> None:
+    if value:
+        con.execute("UPDATE configs SET is_default=0 WHERE owner_id=?", (owner_id,))
+        con.execute("UPDATE configs SET is_default=1 WHERE id=? AND owner_id=?", (cfg_id, owner_id))
+    else:
+        con.execute("UPDATE configs SET is_default=0 WHERE id=? AND owner_id=?", (cfg_id, owner_id))
+
+
 def _config_row(con, cfg_id: int, user_id: int):
     row = con.execute("SELECT * FROM configs WHERE id=? AND owner_id=?", (cfg_id, user_id)).fetchone()
     if not row:
@@ -159,6 +173,7 @@ def _config_item(row, con=None, with_graph=False) -> dict:
     item = {
         "id": row["id"], "owner_id": row["owner_id"], "name": row["name"], "description": row["description"],
         "blocks": len(graph.get("nodes", [])), "edges": len(graph.get("edges", [])), "revision": row["revision"],
+        "is_default": bool(row["is_default"]),
         "created_at": row["created_at"], "updated_at": row["updated_at"],
         "plan_stats": plan.get("stats", {}) if isinstance(plan, dict) else {},
         "warnings": plan.get("warnings", []) if isinstance(plan, dict) else [],
@@ -522,7 +537,10 @@ class Handler(BaseHTTPRequestHandler):
             # ── Конфигурации ──────────────────────────────────────────────
             if path == "/api/configs" and method in ("GET", "HEAD"):
                 sess = self._auth(con)
-                rows = con.execute("SELECT * FROM configs WHERE owner_id=? ORDER BY updated_at DESC, id DESC", (sess["user"]["id"],)).fetchall()
+                rows = con.execute(
+                    "SELECT * FROM configs WHERE owner_id=? ORDER BY is_default DESC, updated_at DESC, id DESC",
+                    (sess["user"]["id"],),
+                ).fetchall()
                 user_row = con.execute("SELECT * FROM users WHERE id=?", (sess["user"]["id"],)).fetchone()
                 return self.send_json(200, {"ok": True, "items": [_config_item(r) for r in rows],
                                             "used": len(rows), "limit": _cfg_limit(con, user_row), "default_limit": db.get_config_copy_limit(con)})
@@ -555,6 +573,8 @@ class Handler(BaseHTTPRequestHandler):
                     con.execute("DELETE FROM config_versions WHERE config_id=? AND id NOT IN (SELECT id FROM config_versions WHERE config_id=? ORDER BY revision DESC, id DESC LIMIT 10)", (cid, cid))
                     con.execute("UPDATE configs SET name=?, description=?, graph_json=?, payload_json=?, revision=revision+1, updated_at=? WHERE id=?",
                                 (name, description, _json_dump(graph), _json_dump(plan), db.now_iso(), cid))
+                    if data.get("is_default") is not None:
+                        _set_default_config(con, sess["user"]["id"], cid, _bool_value(data.get("is_default")))
                     db.audit(con, sess["user"]["id"], "config.update", f"#{cid} {name}", self._ip())
                     con.commit()
                     notifications.notify("config.saved", f"Пользователь {sess['user']['username']} обновил конфигурацию «{name}» (ID {cid}, ревизия {row['revision'] + 1}).",
@@ -562,11 +582,33 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, {"ok": True, "item": _config_item(con.execute("SELECT * FROM configs WHERE id=?", (cid,)).fetchone(), with_graph=True)})
                 if method == "DELETE":
                     sess = self._auth(con, csrf=True)
-                    _config_row(con, cid, sess["user"]["id"])
+                    row = _config_row(con, cid, sess["user"]["id"])
+                    was_default = bool(row["is_default"])
                     con.execute("DELETE FROM configs WHERE id=?", (cid,))
+                    if was_default:
+                        nxt = con.execute(
+                            "SELECT id FROM configs WHERE owner_id=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+                            (sess["user"]["id"],),
+                        ).fetchone()
+                        if nxt:
+                            _set_default_config(con, sess["user"]["id"], nxt["id"], True)
                     db.audit(con, sess["user"]["id"], "config.delete", f"#{cid}", self._ip())
                     con.commit()
                     return self.send_json(200, {"ok": True})
+
+            m = re.fullmatch(r"/api/configs/(\d+)/default", path)
+            if m and method in ("PUT", "POST"):
+                sess = self._auth(con, csrf=True)
+                cid = int(m.group(1))
+                _config_row(con, cid, sess["user"]["id"])
+                data = self._json_body()
+                desired = _bool_value(data.get("is_default", True))
+                _set_default_config(con, sess["user"]["id"], cid, desired)
+                db.audit(con, sess["user"]["id"], "config.default" if desired else "config.default.clear",
+                         f"#{cid}", self._ip())
+                con.commit()
+                row = con.execute("SELECT * FROM configs WHERE id=?", (cid,)).fetchone()
+                return self.send_json(200, {"ok": True, "item": _config_item(row, with_graph=True)})
 
             m = re.fullmatch(r"/api/configs/(\d+)/copy", path)
             if m and method == "POST":
@@ -1022,6 +1064,10 @@ class Handler(BaseHTTPRequestHandler):
         cid = cur.lastrowid
         plan = mikopbx.build_plan(graph, cid, name, extension_start=_extension_start(con))
         con.execute("UPDATE configs SET payload_json=? WHERE id=?", (_json_dump(plan), cid))
+        if _bool_value(data.get("is_default")) or not con.execute(
+            "SELECT 1 FROM configs WHERE owner_id=? AND is_default=1", (user["id"],)
+        ).fetchone():
+            _set_default_config(con, user["id"], cid, True)
         db.audit(con, user["id"], event, f"#{cid} {name}", self._ip())
         con.commit()
         row = con.execute("SELECT * FROM configs WHERE id=?", (cid,)).fetchone()
@@ -1049,6 +1095,8 @@ class Handler(BaseHTTPRequestHandler):
         cur = con.execute("INSERT INTO configs(owner_id, name, description, graph_json, payload_json, revision, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
                           (user["id"], name, row["description"], row["graph_json"], row["payload_json"], 1, now, now))
         new_id = cur.lastrowid
+        if not con.execute("SELECT 1 FROM configs WHERE owner_id=? AND is_default=1", (user["id"],)).fetchone():
+            _set_default_config(con, user["id"], new_id, True)
         db.audit(con, user["id"], "config.copy", f"#{cid} -> #{new_id}", self._ip())
         con.commit()
         notifications.notify("config.copied", f"Пользователь {user['username']} создал копию конфигурации «{row['name']}»: «{name}» (ID {new_id}).",
