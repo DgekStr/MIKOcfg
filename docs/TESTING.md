@@ -162,7 +162,15 @@ python3 -m unittest discover -s tests -v
 - Живую `.42` не изменяли: обратное применение проверено на моке и SQL-снимке, чтобы не менять рабочую станцию без отдельного согласования.
 - Выкладка на `.32`: сервис active, health `1.0.2`, файлы совпадают с рабочей копией по SHA-256. Резервные копии: `/root/mikocfg-backup-20261227-191315.sqlite3`, `/root/mikocfg-code-before-20261227-191315.tar.gz`. Версия осталась `1.0.2`; коммит и пуш не выполнялись.
 
-## 12. Чек-лист эксплуатационной проверки после развёртывания
+## 12. Релиз 1.0.3 (27.12.2026)
+
+- Версия поднята до `1.0.3`: `mikocfg/__init__.py`, `mikocfg/server.py`, `static/platform.js`, `static/platform.css`, `static/index.html`, `deploy/systemd/mikocfg.service`, `deploy/mikocfg.env.example`, `deploy/nginx/pbx.dgek.ru-gateway.conf`, README и актуальные разделы документации.
+- Локальная проверка: `Ran 12 tests ... OK (skipped=1)`, `py_compile` и синтаксис JS/HTML-скриптов — OK.
+- Выкладка на `.32`: сервис active, health на `.32` и публичный `https://pbx.dgek.ru/api/health` вернули `1.0.3`; публичная страница содержит `MIKOcfg 1.0.3`; systemd-юнит обновлён до `Description=MIKOcfg 1.0.3`.
+- На `.32` под Python 3.12: `Ran 12 tests ... OK (skipped=1)`.
+- Резервные копии перед выкладкой: `/root/mikocfg-backup-20261227-191557.sqlite3`, `/root/mikocfg-code-before-20261227-191557.tar.gz`, `/root/mikocfg.service-before-20261227-191557`.
+
+## 13. Чек-лист эксплуатационной проверки после развёртывания
 
 ```text
 [x] https://pbx.dgek.ru/api/health -> 200, version 1.0.3
