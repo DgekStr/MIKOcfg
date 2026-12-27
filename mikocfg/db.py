@@ -165,6 +165,8 @@ def init_db(admin_username: str | None = None, admin_password: str | None = None
                     ("notifications", json.dumps(DEFAULT_NOTIFICATIONS, ensure_ascii=False), ts))
         con.execute("INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES(?, ?, ?)",
                     ("mikopbx_extension_start", json.dumps(7500), ts))
+        con.execute("INSERT OR IGNORE INTO settings(key, value_json, updated_at) VALUES(?, ?, ?)",
+                    ("call_reports", json.dumps({"enabled": False}), ts))
         con.commit()
         created = None
         exists = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]

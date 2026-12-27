@@ -1,4 +1,4 @@
-/* MIKOcfg 1.0.1 — платформенный слой: вход, навигация, конфигурации, админка.
+/* MIKOcfg 1.0.3 — платформенный слой: вход, навигация, конфигурации, админка.
    Подключается поверх стилей редактора и переиспользует его палитру и шрифты. */
 
 :root { --pbar-h: 56px; --pbar-bg: rgba(8, 11, 20, 0.96); }
@@ -116,6 +116,7 @@ body:not([data-platform-view="editor"]) .pbar-current { display: none !important
 }
 body[data-platform-view="configs"] #pv-configs,
 body[data-platform-view="servers"] #pv-servers,
+body[data-platform-view="calls"] #pv-calls,
 body[data-platform-view="admin"] #pv-admin,
 body[data-platform-view="settings"] #pv-settings,
 body[data-platform-view="profile"] #pv-profile { display: block; }
@@ -352,4 +353,90 @@ body[data-platform-view="profile"] #pv-profile { display: block; }
   .pconfig-card { padding: 14px; }
   .plog-row { grid-template-columns: 1fr 1fr; }
   .plog-row span:nth-child(4) { grid-column: 1 / -1; }
+}
+
+/* ── Журнал звонков ──────────────────────────────────────────────────────── */
+.pcalls-form { padding: 17px 18px 15px; margin-bottom: 16px; }
+.pcalls-form-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.pcalls-form-head .pfield { flex: 1 1 320px; max-width: 460px; }
+.pcalls-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pcalls-presets-label { margin-right: 3px; color: #7f8daa; font-size: 9.5px; font-weight: 700; }
+.pcalls-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 14px; }
+.pcalls-grid .span-2 { grid-column: span 2; }
+.pcalls-filter-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.pcalls-filter-hint { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; color: #7886a3; font-size: 9.5px; line-height: 1.45; }
+.pcalls-filter-hint svg { width: 13px; height: 13px; color: #90a0be; }
+.pcalls-report-filters { display: flex; align-items: flex-start; gap: 7px; padding: 10px 12px; border: 1px solid rgba(171, 190, 255, 0.1); border-radius: 11px; background: rgba(255, 255, 255, 0.022); color: #b6c3dd; font-size: 10px; line-height: 1.55; overflow-wrap: anywhere; }
+.pcalls-report-filters svg { width: 14px; height: 14px; flex: none; margin-top: 1px; color: #cfe98a; }
+.pcalls-stats { margin-bottom: 14px; }
+.pcalls-summary-loading, .pcalls-loading { display: flex; align-items: center; justify-content: center; gap: 9px; color: #8d9bb8; font-size: 11px; }
+.pcalls-summary-loading { min-height: 84px; margin-bottom: 14px; }
+.pcalls-loading { padding: 38px 18px; }
+.pcalls-loading svg, .pcalls-summary-loading svg { animation: pcalls-spin .9s linear infinite; color: #c9f262; }
+.pcalls-note { margin: 0 0 14px !important; }
+.pcalls-table-card { overflow: hidden; margin-top: 2px; }
+.pcalls-table-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 18px; border-bottom: 1px solid rgba(171, 190, 255, 0.08); }
+.pcalls-table-head .psec-title { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.pcalls-table-head .psec-title svg { width: 15px; height: 15px; color: #c9f262; }
+.pcalls-table-head .psec-sub { margin-top: 4px; }
+.pcalls-table-scroll { overflow-x: auto; }
+.pcalls-table { width: 100%; min-width: 1020px; border-collapse: collapse; }
+.pcalls-table th { padding: 10px 12px; border-bottom: 1px solid rgba(171, 190, 255, 0.1); background: rgba(255, 255, 255, 0.018); color: #8290ae; font-size: 8.8px; font-weight: 820; letter-spacing: .09em; text-transform: uppercase; text-align: left; white-space: nowrap; }
+.pcalls-table td { padding: 11px 12px; border-bottom: 1px solid rgba(171, 190, 255, 0.065); color: #ced9ef; font-size: 10.5px; line-height: 1.45; vertical-align: middle; }
+.pcalls-table tbody tr:last-child td { border-bottom: 0; }
+.pcalls-table tbody tr:hover { background: rgba(200, 245, 96, 0.035); }
+.pcalls-time { color: #eef4ff; font-size: 10.5px; font-weight: 760; white-space: nowrap; }
+.pcalls-time-sub { color: #8492ae; font-size: 9.5px; white-space: nowrap; }
+.pcalls-party strong { display: block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #edf3ff; font-size: 10.8px; font-weight: 760; }
+.pcalls-party span { display: block; margin-top: 2px; color: #8492ae; font-size: 9.5px; white-space: nowrap; }
+.pcalls-num { color: #cbd7ed; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pcalls-legs-count { margin-top: 4px; color: #7987a4; font-size: 9px; }
+.pcalls-row-action { text-align: right; white-space: nowrap; }
+.pcalls-row-action .pbtn { min-width: 82px; }
+.pcalls-pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 13px 18px; border-top: 1px solid rgba(171, 190, 255, 0.08); background: rgba(255, 255, 255, 0.015); }
+.pcalls-pager-info { color: #8795b2; font-size: 10px; font-weight: 650; }
+.pcalls-empty { border: 0; border-radius: 0; background: transparent; }
+.pcalls-detail-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px 10px; }
+.pcalls-detail-grid > div { min-width: 0; padding: 10px 12px; border: 1px solid rgba(171, 190, 255, 0.09); border-radius: 12px; background: rgba(255, 255, 255, 0.022); }
+.pcalls-detail-grid > div > span { display: block; color: #7886a3; font-size: 8.5px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+.pcalls-detail-grid b { display: block; margin-top: 5px; color: #eaf1ff; font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.pcalls-details-title { display: flex; align-items: center; gap: 7px; margin: 18px 0 9px; color: #e3ebfa; font-size: 11px; font-weight: 800; }
+.pcalls-details-title svg { width: 14px; height: 14px; color: #c9f262; }
+.pcalls-details-title small { color: #8290ad; font-size: 9px; font-weight: 650; }
+.pcalls-leg { margin-top: 8px; padding: 12px 13px; border: 1px solid rgba(171, 190, 255, 0.09); border-radius: 14px; background: rgba(255, 255, 255, 0.02); }
+.pcalls-leg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pcalls-leg-head strong { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; color: #e9f1ff; font-size: 10.5px; font-weight: 800; }
+.pcalls-leg-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px 12px; margin-top: 10px; }
+.pcalls-leg-grid > div { min-width: 0; }
+.pcalls-leg-grid > div > span { display: block; margin-bottom: 3px; color: #7f8daa; font-size: 8.6px; font-weight: 750; text-transform: uppercase; letter-spacing: .05em; }
+.pcalls-leg-grid b { display: block; color: #dfe8fa; font-size: 10px; overflow-wrap: anywhere; }
+.pcalls-leg-grid .pcalls-party strong { font-size: 10.2px; }
+.pcalls-audio { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.pcalls-audio audio { flex: 1 1 250px; min-width: 200px; max-width: 520px; height: 36px; }
+.pcalls-audio .pbtn { flex: none; }
+@keyframes pcalls-spin { to { transform: rotate(360deg); } }
+@media (max-width: 980px) {
+  .pcalls-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pcalls-detail-grid, .pcalls-leg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pcalls-filter-hint { margin-left: 0; flex-basis: 100%; }
+}
+@media (max-width: 720px) {
+  .pcalls-form { padding: 14px; }
+  .pcalls-form-head .pfield { max-width: none; }
+  .pcalls-presets { width: 100%; }
+  .pcalls-presets-label { flex-basis: 100%; }
+  .pcalls-grid { grid-template-columns: 1fr; }
+  .pcalls-grid .span-2 { grid-column: auto; }
+  .pcalls-detail-grid { grid-template-columns: 1fr 1fr; }
+  .pcalls-leg-grid { grid-template-columns: 1fr 1fr; }
+  .pcalls-leg-head { align-items: flex-start; }
+  .pcalls-table-head { padding: 14px; }
+  .pcalls-pager { padding: 12px 14px; }
+  .pcalls-pager-info { flex: 1 1 100%; text-align: center; }
+  .pcalls-pager .pbtn { flex: 1 1 auto; }
+  .pcalls-filter-actions .pbtn { flex: 1 1 auto; }
+}
+@media (max-width: 430px) {
+  .pcalls-detail-grid, .pcalls-leg-grid { grid-template-columns: 1fr; }
+  .pcalls-presets .pbtn { flex: 1 1 auto; }
 }

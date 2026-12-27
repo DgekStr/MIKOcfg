@@ -1,4 +1,4 @@
-# MIKOcfg 1.0.1 — развёртывание и сопровождение
+# MIKOcfg 1.0.3 — развёртывание и сопровождение
 
 ## 1. Площадка
 
@@ -74,7 +74,7 @@ chown root:mikocfg /etc/mikocfg/mikocfg.env
 chmod 640 /etc/mikocfg/mikocfg.env
 
 cat > /root/mikocfg-admin.txt <<EOF
-MIKOcfg 1.0.1 · https://pbx.dgek.ru
+MIKOcfg 1.0.3 · https://pbx.dgek.ru
 Логин администратора: admin
 Пароль администратора: ${ADMIN_PASSWORD}
 Смените пароль после первого входа и удалите этот файл.
@@ -95,7 +95,7 @@ systemctl status mikocfg --no-pager
 curl -fsS http://127.0.0.1:8787/api/health
 ```
 
-Ожидается JSON с `"name":"MIKOcfg","version":"1.0.1"`. Логи: `journalctl -u mikocfg -f`.
+Ожидается JSON с `"name":"MIKOcfg","version":"1.0.3"`. Логи: `journalctl -u mikocfg -f`.
 
 Если сервис не стартует: `journalctl -u mikocfg -n 100 --no-pager`; проверить права `/var/lib/mikocfg` (mikocfg:mikocfg 750), `/etc/mikocfg/mikocfg.env` (root:mikocfg 640), `/opt/mikocfg`.
 
@@ -227,7 +227,14 @@ curl -b cookies.txt -H "X-CSRF-Token: $CSRF" \
 ```bash
 # на .32
 systemctl stop mikocfg
-sqlite3 /var/lib/mikocfg/mikocfg.sqlite3 ".backup '/root/mikocfg-backup-$(date +%F-%H%M).sqlite3'"
+# если CLI sqlite3 не установлен (на .32 его нет), резервная копия через Python:
+python3 - <<'PY'
+import datetime, sqlite3
+src = sqlite3.connect('/var/lib/mikocfg/mikocfg.sqlite3')
+path = '/root/mikocfg-backup-' + datetime.datetime.now().strftime('%F-%H%M') + '.sqlite3'
+dst = sqlite3.connect(path)
+src.backup(dst); dst.close(); src.close(); print(path)
+PY
 # обновить код в /opt/mikocfg (git archive / rsync без .git и .devdata)
 chown -R root:root /opt/mikocfg && chmod -R a+rX /opt/mikocfg
 systemctl start mikocfg
@@ -239,7 +246,7 @@ curl -fsS http://127.0.0.1:8787/api/health
 ## 8. Резервное копирование и восстановление
 
 Что резервировать на `.32`:
-- `/var/lib/mikocfg/mikocfg.sqlite3` (вместе с WAL; лучше через `sqlite3 .backup` или при остановленном сервисе);
+- `/var/lib/mikocfg/mikocfg.sqlite3` (вместе с WAL; лучше через `sqlite3 .backup` или `sqlite3.Connection.backup()` в Python, если CLI не установлен, или при остановленном сервисе);
 - `/etc/mikocfg/mikocfg.env` (ключ шифрования; без него зашифрованные API-ключи и пароли не расшифровать);
 - `/etc/systemd/system/mikocfg.service`, `/etc/nginx/sites-available/mikocfg`;
 - на `.15`: `/etc/nginx/sites-available/pbx.dgek.ru` и каталог `/etc/letsencrypt/` (штатно — в составе системных бэкапов).
@@ -267,9 +274,12 @@ systemctl start mikocfg
 |---|---|
 | 502/503 на `pbx.dgek.ru` | `systemctl status mikocfg`; `journalctl -u mikocfg -n 100`; nginx error log на `.15` и на `.32`; `curl -H 'Host: pbx.dgek.ru' http://192.168.0.32:80/api/health` |
 | Ошибка сертификата | `certbot certificates`; `nginx -T | sed -n '/server_name pbx.dgek.ru/,+40p'`; проверить DNS и проброс 80/443 |
-| «Не удалось связаться с сервером MikoPBX» | на `.32`: `curl -vk https://<адрес MikoPBX>/pbxcore/api/v3/sysinfo -H 'Authorization: Bearer …'`; проверить назначение сервера пользователю и `verify_tls` |
+| «Не удалось связаться с сервером MikoPBX» | на `.32`: `curl -vk 'https://<адрес MikoPBX>/pbxcore/api/v3/sysinfo:getInfo' -H 'Authorization: Bearer …'`; проверить назначение сервера пользователю и `verify_tls` |
+| «Не удалось получить журнал звонков MikoPBX» | на `.32`: `curl -vk 'https://<адрес MikoPBX>/pbxcore/api/v3/cdr?limit=1&grouped=false' -H 'Authorization: Bearer …'`; проверить права API-ключа на CDR (журнал звонков) и корректность периода/фильтров |
+| Нет записи или плеер не играет | проверить, что в MikoPBX включена запись звонков и файл существует; в браузере запрос `/api/calls/recording?server_id=…&id=…` должен вернуть `200/206` и `Content-Type: audio/*`; ошибки MikoPBX — в `journalctl -u mikocfg` |
 | 413 при загрузке образца | `client_max_body_size 140m` в обоих nginx; `MIKOCFG_MAX_UPLOAD_MB=130`; размер файла ≤130 МБ |
 | Не приходят уведомления | «Настройки» → журнал уведомлений; проверить «Проверить» у канала; SMTP-порт/фаервол; для webhook — доступность URL с `.32` |
+| Не приходят отчёты о звонках на email | «Настройки» → «Отчёты о звонках на email»: переключатель включён, SMTP-сервер/порт/отправитель заполнены в блоке «Электронная почта»; журнал уведомлений, событие `calls.report`; проверить доступность SMTP с `.32`. Получатель — email из профиля пользователя. |
 | Сессия не сохраняется | должен быть HTTPS на публичном хосте; `MIKOCFG_COOKIE_SECURE=auto` (не `1` для plain HTTP); cookie не блокируется браузером |
 | Ошибка `database is locked` | проверить один экземпляр сервиса; WAL; не запускать второй сервер на том же DB; `PRAGMA busy_timeout=5000` |
 | Редактор пуст/ошибка загрузки | браузер не получил jsPlumb с `cdn.jsdelivr.net`; проверить интернет с рабочей станции; статика `/static/platform.js` должна отдаваться 200 |
@@ -283,10 +293,11 @@ systemctl start mikocfg
 ## 12. Чек-лист после установки
 
 - [ ] `systemctl is-enabled mikocfg` = enabled; `systemctl is-active mikocfg` = active.
-- [ ] `https://pbx.dgek.ru/api/health` → `version: 1.0.1`, TLS-сертификат валиден, HTTP→HTTPS 301.
+- [ ] `https://pbx.dgek.ru/api/health` → `version: 1.0.3`, TLS-сертификат валиден, HTTP→HTTPS 301.
 - [ ] Вход администратором по паролю из `/root/mikocfg-admin.txt` работает; админ-пароль сохранён в менеджере паролей и сменён в профиле.
 - [ ] Загружен образец MikoPBX и помечен основным.
 - [ ] Создан обычный пользователь, ему назначен сервер MikoPBX; пользователь не видит админ-раздел.
 - [ ] Проверены тест API MikoPBX, экспорт/применение, уведомления (по мере настройки).
+- [ ] SMTP для отчётов о звонках заполнен, переключатель «Отчёты о звонках на email» включён, пользователь получил тестовый отчёт с CSV-вложением.
 - [ ] Настроено резервное копирование БД и env; проверено восстановление.
 - [ ] Файл `/root/mikocfg-admin.txt` удалён после смены пароля (или перемещён в защищённое хранилище).

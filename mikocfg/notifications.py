@@ -15,6 +15,7 @@ from . import __version__, db
 from .security import decrypt_secret, encrypt_secret
 
 DEFAULT_EMAIL_EVENTS = ["config.saved", "config.copied", "config.exported", "config.applied", "user.created"]
+DEFAULT_CALL_REPORTS = {"enabled": False}
 
 
 def _merge_defaults(raw: dict) -> dict:
@@ -72,6 +73,40 @@ def public_notification_config(con) -> dict:
     }
 
 
+def load_call_report_settings(con) -> dict:
+    raw = db.get_setting(con, "call_reports", {})
+    raw = raw if isinstance(raw, dict) else {}
+    return {"enabled": bool(raw.get("enabled"))}
+
+
+def call_reports_enabled(con) -> bool:
+    return bool(load_call_report_settings(con).get("enabled"))
+
+
+def call_report_smtp_ready(con) -> bool:
+    email = load_notification_config(con)["email"]
+    try:
+        port = int(email.get("port", 0))
+    except Exception:
+        port = 0
+    return bool(email.get("host") and email.get("from") and 1 <= port <= 65535)
+
+
+def public_call_report_settings(con) -> dict:
+    return {"enabled": call_reports_enabled(con), "smtp_ready": call_report_smtp_ready(con)}
+
+
+def save_call_report_settings(con, incoming: dict) -> dict:
+    if not isinstance(incoming, dict):
+        raise ValueError("Ожидается объект настроек отчётов о звонках.")
+    enabled = bool(incoming.get("enabled", False))
+    if enabled:
+        if not call_report_smtp_ready(con):
+            raise ValueError("Для отчётов о звонках заполните SMTP-сервер, порт и адрес отправителя в блоке «Электронная почта».")
+    db.set_setting(con, "call_reports", {"enabled": enabled})
+    return public_call_report_settings(con)
+
+
 def _valid_http_url(url: str) -> bool:
     try:
         p = urllib.parse.urlparse(url)
@@ -81,6 +116,8 @@ def _valid_http_url(url: str) -> bool:
 
 
 def _split_emails(value: str) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        value = ", ".join(str(v) for v in value)
     out = []
     for _, addr in getaddresses([value or ""]):
         addr = addr.strip()
@@ -177,8 +214,14 @@ def _log(con, channel: str, event: str, ok: bool, detail: str) -> None:
         pass
 
 
-def send_email(cfg: dict, subject: str, text: str) -> tuple[bool, str]:
-    recipients = _split_emails(cfg.get("to", ""))
+def log_delivery(con, channel: str, event: str, ok: bool, detail: str) -> None:
+    """Публичная обёртка для журнала доставки (в т. ч. пользовательских отчётов)."""
+    _log(con, channel, event, ok, detail)
+
+
+def send_email(cfg: dict, subject: str, text: str, *, recipients=None, html: str | None = None,
+               attachments: list[tuple[str, str, bytes]] | None = None) -> tuple[bool, str]:
+    recipients = _split_emails(cfg.get("to", "") if recipients is None else recipients)
     if not cfg.get("host") or not cfg.get("from") or not recipients:
         return False, "SMTP не настроен: нужны сервер, отправитель и получатели."
     msg = EmailMessage()
@@ -186,6 +229,12 @@ def send_email(cfg: dict, subject: str, text: str) -> tuple[bool, str]:
     msg["From"] = cfg["from"]
     msg["To"] = ", ".join(recipients)
     msg.set_content(text)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    for filename, content_type, data in (attachments or []):
+        maintype, _, subtype = str(content_type or "application/octet-stream").partition("/")
+        msg.add_attachment(data, maintype=maintype or "application",
+                           subtype=subtype or "octet-stream", filename=filename)
     port = int(cfg.get("port", 587))
     security = cfg.get("security", "starttls")
     context = ssl.create_default_context()

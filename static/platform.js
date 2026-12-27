@@ -1,4 +1,4 @@
-/* MIKOcfg 1.0.1 — платформенный слой: авторизация, конфигурации, MikoPBX, админка.
+/* MIKOcfg 1.0.3 — платформенный слой: авторизация, конфигурации, MikoPBX, админка.
    Работает рядом с редактором (window.MikoRouting) и обращается к /api/*. */
 (() => {
   'use strict';
@@ -35,6 +35,8 @@
     chevron: '<path d="m6 9 6 6 6-6"/>',
     shieldCheck: '<path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+    phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.4 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/>',
+    play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>',
   };
 
   function icon(name, cls) {
@@ -45,10 +47,17 @@
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const attr = esc;
 
+  const emptyCallView = () => ({
+    servers: [], serverId: null, filters: null, items: [], pagination: null,
+    summary: null, summaryError: '', loading: false, error: '', requestSeq: 0,
+    report: { enabled: false, smtp_ready: false, available: false, recipient: '' },
+  });
+
   const state = {
     user: null, csrf: null, view: 'editor', currentConfig: null,
     configs: [], configUsed: 0, configLimit: 3,
     servers: [], adminServers: [], adminUsers: [], baselines: [], settings: null,
+    callView: emptyCallView(),
     modalResolve: null,
   };
 
@@ -105,7 +114,7 @@
         <div class="pauth-promo">
           <div class="pauth-brandline">
             <span class="pbrand-mark">${icon('logo')}</span>
-            <span class="pbrand-name">MIKOcfg</span><span class="pbrand-ver">1.0.1</span>
+            <span class="pbrand-name">MIKOcfg</span><span class="pbrand-ver">1.0.3</span>
           </div>
           <h1>Маршруты звонков.<br><em>Собрано. Проверено. В MikoPBX.</em></h1>
           <p class="pauth-lead">Визуальный конструктор и защищённый шлюз обмена настройками MikoPBX: соберите схему, проверьте логику, сохраните конфигурацию и перенесите её в телефонную станцию.</p>
@@ -132,18 +141,19 @@
             <div class="pform-error" id="pLoginError" hidden role="alert"></div>
             <button class="pbtn pbtn-primary pbtn-block" id="pLoginSubmit" type="submit" style="margin-top:16px;min-height:43px">${icon('arrow')} Войти в MIKOcfg</button>
             <div class="pauth-note">${icon('info')}<span>Нет доступа или забыли пароль? Обратитесь к администратору MIKOcfg — он создаст учётную запись и назначит серверы MikoPBX.</span></div>
-            <div class="pauth-version">Версия 1.0.1 · MikoPBX ready · pbx.dgek.ru</div>
+            <div class="pauth-version">Версия 1.0.3 · MikoPBX ready · pbx.dgek.ru</div>
           </form>
         </div>
       </div>
     </section>
 
     <header class="pbar" id="pBar" hidden>
-      <div class="pbar-brand"><span class="pbar-logo">${icon('logo')}</span><span class="pbar-name">MIKOcfg</span><span class="pbar-ver">1.0.1</span></div>
+      <div class="pbar-brand"><span class="pbar-logo">${icon('logo')}</span><span class="pbar-name">MIKOcfg</span><span class="pbar-ver">1.0.3</span></div>
       <nav class="pbar-nav" aria-label="Разделы MIKOcfg">
         <button class="pnav-btn" type="button" data-pnav="editor">${icon('layout')}Конструктор</button>
         <button class="pnav-btn" type="button" data-pnav="configs">${icon('configs')}Конфигурации</button>
         <button class="pnav-btn" type="button" data-pnav="servers">${icon('server')}MikoPBX</button>
+        <button class="pnav-btn" type="button" data-pnav="calls">${icon('phone')}Звонки</button>
         <button class="pnav-btn" type="button" data-pnav="admin" data-admin-only hidden>${icon('shield')}Администрирование</button>
         <button class="pnav-btn" type="button" data-pnav="settings" data-admin-only hidden>${icon('sliders')}Настройки</button>
       </nav>
@@ -163,6 +173,7 @@
 
     <section class="platform-view" id="pv-configs" aria-label="Конфигурации"></section>
     <section class="platform-view" id="pv-servers" aria-label="MikoPBX"></section>
+    <section class="platform-view" id="pv-calls" aria-label="Звонки"></section>
     <section class="platform-view" id="pv-admin" aria-label="Администрирование"></section>
     <section class="platform-view" id="pv-settings" aria-label="Настройки"></section>
     <section class="platform-view" id="pv-profile" aria-label="Профиль"></section>
@@ -223,6 +234,7 @@
 
   function handleSignedOut() {
     state.user = null; state.csrf = null; state.currentConfig = null;
+    state.callView = emptyCallView();
     // Не оставляем схему предыдущего пользователя в памяти редактора.
     try {
       if (window.MikoRouting && window.MikoRouting.isReady && window.MikoRouting.isReady()) {
@@ -278,13 +290,17 @@
     document.body.dataset.platformView = view;
     $$('.pnav-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.pnav === view));
     const activeNav = $('.pnav-btn.is-active');
-    if (activeNav && activeNav.parentElement && activeNav.parentElement.scrollWidth > activeNav.parentElement.clientWidth) {
-      activeNav.parentElement.scrollLeft = Math.max(0, activeNav.offsetLeft - 70);
+    const navBox = activeNav?.parentElement;
+    if (activeNav && navBox && navBox.scrollWidth > navBox.clientWidth) {
+      const navRect = navBox.getBoundingClientRect(), btnRect = activeNav.getBoundingClientRect(), margin = 12;
+      if (btnRect.right > navRect.right - margin) navBox.scrollLeft += btnRect.right - (navRect.right - margin);
+      else if (btnRect.left < navRect.left + margin) navBox.scrollLeft -= (navRect.left + margin) - btnRect.left;
     }
     $('#pUserMenu').hidden = true; $('#pUserBtn').setAttribute('aria-expanded', 'false');
     window.scrollTo(0, 0);
     if (view === 'configs') await loadConfigsView();
     else if (view === 'servers') await loadServersView();
+    else if (view === 'calls') await loadCallsView();
     else if (view === 'admin') await loadAdminView();
     else if (view === 'settings') await loadSettingsView();
     else if (view === 'profile') await loadProfileView();
@@ -321,10 +337,10 @@
     }).join('');
     const planWarn = state.configs.reduce((n, c) => n + (c.warnings?.length || 0), 0);
     wrap.innerHTML = `<div class="pv-wrap">
-      <div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Личная библиотека</p><h1 class="pv-title">Мои конфигурации</h1><p class="pv-sub">Сохраняйте схемы маршрутизации, создавайте копии в пределах лимита и передавайте их в MikoPBX файлом резервной копии или через REST API. Лимит копий задаёт администратор в настройках.</p></div>
+      <div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Личная библиотека</p><h1 class="pv-title">Мои конфигурации</h1><p class="pv-sub">Сохраняйте схемы маршрутизации, создавайте копии в пределах лимита и передавайте их в MikoPBX файлом резервной копии; прямое применение через REST API доступно администратору. Лимит копий задаёт администратор в настройках.</p></div>
         <div class="pv-actions"><span class="pbadge ${state.configUsed >= state.configLimit ? 'pbadge-warn' : 'pbadge-ok'}">${icon('copy')} Использовано ${state.configUsed} из ${state.configLimit} копий</span><button class="pbtn pbtn-primary" type="button" data-cact="new">${icon('plus')} Новая конфигурация</button></div></div>
       ${state.configs.length ? `<div class="pconfigs-grid">${cards}</div>` : `<div class="pempty"><div class="pempty-icon">${icon('configs')}</div><h3>Здесь появятся ваши схемы</h3><p>Откройте конструктор, соберите маршрут и нажмите «Сохранить» в верхней панели MIKOcfg. Можно также создать пустую конфигурацию и наполнить её блоками.</p><button class="pbtn pbtn-primary" type="button" data-cact="new">${icon('plus')} Создать первую конфигурацию</button></div>`}
-      <div class="pcallout" style="margin-top:16px">${icon('info')}<span><b>Как перенести в MikoPBX:</b> откройте «MikoPBX» у нужной конфигурации. Файл <span class="pcode">.tar</span> загружается в MikoPBX через «Резервное копирование → Загрузить резервную копию»; прямое применение через API требует назначенного вам сервера MikoPBX.${planWarn ? ` В сохранённых схемах есть ${planWarn} замечаний плана обмена — они будут показаны перед экспортом.` : ''}</span></div>
+      <div class="pcallout" style="margin-top:16px">${icon('info')}<span><b>Как перенести в MikoPBX:</b> откройте «MikoPBX» у нужной конфигурации. Для пользователя доступен файл <span class="pcode">.tar</span> — его загружает администратор через «Резервное копирование → Загрузить резервную копию». Прямое применение через API v3 доступно только администратору MikoPBX.${planWarn ? ` В сохранённых схемах есть ${planWarn} замечаний плана обмена — они будут показаны перед экспортом.` : ''}</span></div>
     </div>`;
   }
 
@@ -416,7 +432,15 @@
       const cfg = cfgResp.item, plan = planResp.plan, baseline = planResp.baseline, servers = (serversResp.items || []).filter((s) => s.enabled);
       const stats = plan?.stats || {};
       const warnings = plan?.warnings || [];
+      const isAdmin = state.user?.role === 'admin';
       const serverOptions = servers.map((s) => `<option value="${s.id}">${esc(s.name)} — ${esc(s.base_url)}</option>`).join('');
+      const applySection = isAdmin
+        ? `<div class="psec"><div class="pcard pcard-pad">
+          <div class="pcard-head"><div><h4 class="pcard-title">2 · Применить по REST API v3</h4><p class="pcard-sub">Создаёт или обновляет IVR-меню, очереди и входящие маршруты на подключённом сервере MikoPBX. Номера для новых сущностей: ${plan.entry_extension ? `<span class="pcode">${esc(plan.entry_extension)}</span> и далее` : 'от 7500'}.</p></div></div>
+          ${servers.length ? `<div class="prow"><div class="pfield" style="flex:1 1 240px"><label class="plabel" for="pApplyServer">Сервер MikoPBX</label><select class="pselect" id="pApplyServer">${serverOptions}</select></div><button class="pbtn pbtn-primary" type="button" id="pApplyBtn" style="align-self:flex-end">${icon('upload')} Применить</button></div><div class="pform-ok" id="pApplyResult" hidden></div><div class="pform-error" id="pApplyError" hidden></div>` : `<div class="pcallout">${icon('info')}<span>Вам пока не назначен ни один сервер MikoPBX. Попросите администратора добавить сервер и выдать доступ в разделе «Администрирование».</span></div>`}
+          <p class="phint" style="margin-top:10px">Перед применением MikoPBX проверит API-ключ и права. Очереди создаются без участников — операторов нужно назначить в MikoPBX. Блоки, не имеющие прямого аналога (условия кроме DID, голосовые сообщения, внешние номера, тайм-ауты), перечислены в замечаниях выше.</p>
+        </div></div>`
+        : `<div class="psec"><div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">2 · Применение к MikoPBX</h4><p class="pcard-sub">Прямое применение схем через REST API v3 доступно только администратору MIKOcfg.</p></div></div><div class="pcallout">${icon('shield')}<span>Схема сохранена. Скачайте TAR-файл выше и передайте администратору для импорта в MikoPBX. Изменения в живой станции через API вносит только администратор.</span></div></div></div>`;
       const body = `<div class="psec"><div class="pcard pcard-pad">
           <div class="pcard-head"><div><h4 class="pcard-title">1 · Файл импорта для MikoPBX</h4><p class="pcard-sub">Резервная копия в формате MikoPBX: SQL-дамп <span class="pcode">cf/conf/mikopbx.db</span> + <span class="pcode">flist.txt</span>, <span class="pcode">config.json</span>, <span class="pcode">progress.txt</span> внутри TAR.</p></div></div>
           <div class="prow"><span class="pbadge pbadge-ok">${stats.ivr_menus || 0} IVR</span><span class="pbadge pbadge-ok">${stats.call_queues || 0} очередей</span><span class="pbadge ${stats.incoming_routes ? 'pbadge-ok' : 'pbadge-muted'}">${stats.incoming_routes || 0} входящих маршрутов</span><span class="pbadge ${warnings.length ? 'pbadge-warn' : 'pbadge-ok'}">${warnings.length} замечаний</span></div>
@@ -424,12 +448,8 @@
           ${warnings.length ? `<ul class="pwarn-list">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
           <div class="prow" style="margin-top:13px"><a class="pbtn pbtn-primary ${baseline ? '' : 'pbtn-disabled'}" href="${baseline ? `/api/configs/${cfg.id}/export-mikopbx` : '#'}" ${baseline ? '' : 'aria-disabled="true" onclick="return false"'} id="pExportLink">${icon('download')} Скачать .tar для MikoPBX</a><span class="phint">Импорт: MikoPBX → Резервное копирование → Загрузить резервную копию.</span></div>
         </div></div>
-        <div class="psec"><div class="pcard pcard-pad">
-          <div class="pcard-head"><div><h4 class="pcard-title">2 · Применить по REST API v3</h4><p class="pcard-sub">Создаёт или обновляет IVR-меню, очереди и входящие маршруты на подключённом сервере MikoPBX. Номера для новых сущностей: ${plan.entry_extension ? `<span class="pcode">${esc(plan.entry_extension)}</span> и далее` : 'от 7500'}.</p></div></div>
-          ${servers.length ? `<div class="prow"><div class="pfield" style="flex:1 1 240px"><label class="plabel" for="pApplyServer">Сервер MikoPBX</label><select class="pselect" id="pApplyServer">${serverOptions}</select></div><button class="pbtn pbtn-primary" type="button" id="pApplyBtn" style="align-self:flex-end">${icon('upload')} Применить</button></div><div class="pform-ok" id="pApplyResult" hidden></div><div class="pform-error" id="pApplyError" hidden></div>` : `<div class="pcallout">${icon('info')}<span>Вам пока не назначен ни один сервер MikoPBX. Попросите администратора добавить сервер и выдать доступ в разделе «Администрирование».</span></div>`}
-          <p class="phint" style="margin-top:10px">Перед применением MikoPBX проверит API-ключ и права. Очереди создаются без участников — операторов нужно назначить в MikoPBX. Блоки, не имеющие прямого аналога (условия кроме DID, голосовые сообщения, внешние номера, тайм-ауты), перечислены в замечаниях выше.</p>
-        </div></div>`;
-      const root = openModal({ title: `Обмен с MikoPBX · ${cfg.name}`, subtitle: `${cfg.blocks} блоков, ${cfg.edges} связей. Проверьте план и выберите способ переноса.`, body, footer: `<button class="pbtn pbtn-ghost" type="button" data-pclose>Закрыть</button>`, wide: true });
+        ${applySection}`;
+      const root = openModal({ title: `Обмен с MikoPBX · ${cfg.name}`, subtitle: `${cfg.blocks} блоков, ${cfg.edges} связей. ${isAdmin ? 'Проверьте план и выберите способ переноса.' : 'Проверьте план и скачайте TAR для передачи администратору.'}`, body, footer: `<button class="pbtn pbtn-ghost" type="button" data-pclose>Закрыть</button>`, wide: true });
       const applyBtn = $('#pApplyBtn', root);
       if (applyBtn) applyBtn.addEventListener('click', async () => {
         const sid = $('#pApplyServer', root).value; const okEl = $('#pApplyResult', root); const errEl = $('#pApplyError', root);
@@ -475,12 +495,12 @@
           <div class="pitem-main"><span class="pavatar is-lime">${icon('server')}</span><div class="pitem-copy"><div class="pitem-title">${esc(s.name)} <span class="pbadge ${s.enabled ? 'pbadge-ok' : 'pbadge-muted'}">${s.enabled ? 'включён' : 'отключён'}</span>${s.has_api_key ? '<span class="pbadge pbadge-ok">ключ сохранён</span>' : '<span class="pbadge pbadge-warn">нет API-ключа</span>'}</div><div class="pitem-sub">${esc(s.base_url)} → ${esc(s.web_url)}</div><div class="pitem-sub">Доступ: ${s.user_ids?.length ? s.user_ids.map((id) => esc(userNames.get(id) || `#${id}`)).join(', ') : '<span style="color:#7d8aa8">не назначен никому</span>'}</div></div></div>
           <div class="pitem-actions"><button class="pbtn pbtn-ghost pbtn-sm" type="button" data-sact="test-admin" data-id="${s.id}">${icon('refresh')} Тест API</button><button class="pbtn pbtn-ghost pbtn-sm" type="button" data-sact="edit-server" data-id="${s.id}">${icon('edit')} Изменить</button><button class="pbtn pbtn-danger pbtn-sm pbtn-icon" type="button" data-sact="delete-server" data-id="${s.id}" title="Удалить сервер" aria-label="Удалить сервер">${icon('trash')}</button></div>
           ${s.notes ? `<div class="pitem-details">${esc(s.notes)}</div>` : ''}</div>`).join('') : `<div class="pcallout">${icon('info')}<span>Серверы MikoPBX ещё не добавлены. Нажмите «Добавить сервер», укажите адрес, веб-интерфейс и API-ключ, затем отметьте пользователей, которым нужен доступ.</span></div>`;
-      const baselines = state.baselines.length ? state.baselines.map((b) => `<div class="pbaseline"><div class="pbaseline-main"><div class="pbaseline-title">${esc(b.name)} ${b.is_default ? '<span class="pbadge pbadge-ok">основной образец</span>' : ''}<span class="pbadge pbadge-muted">${b.tables_count || '—'} таблиц</span></div><div class="pbaseline-sub">${esc(b.source_filename || 'файл')} · ${b.routing_counts?.m_IvrMenu ?? 0} IVR, ${b.routing_counts?.m_CallQueues ?? 0} очередей, ${b.routing_counts?.m_IncomingRoutingTable ?? 0} маршрутов · номеров: ${b.extensions_count ?? 0} · загружен ${esc(fmtDate(b.created_at))}</div></div><div class="pitem-actions">${b.is_default ? '' : `<button class="pbtn pbtn-ghost pbtn-sm" type="button" data-sact="default-baseline" data-id="${b.id}">Сделать основным</button>`}<button class="pbtn pbtn-danger pbtn-sm pbtn-icon" type="button" data-sact="delete-baseline" data-id="${b.id}" title="Удалить образец" aria-label="Удалить образец">${icon('trash')}</button></div></div>`).join('') : `<div class="pcallout">${icon('info')}<span>Загрузите резервную копию MikoPBX — она станет базовым образцом для генерации файлов импорта. Подойдёт TAR-архив резервной копии (например, <span class="pcode">backup_*.tar</span>), ZIP, SQL-дамп или <span class="pcode">mikopbx.db</span>.</span></div>`;
+      const baselines = state.baselines.length ? state.baselines.map((b) => `<div class="pbaseline"><div class="pbaseline-main"><div class="pbaseline-title">${esc(b.name)} ${b.is_default ? '<span class="pbadge pbadge-ok">основной для TAR</span>' : ''}<span class="pbadge pbadge-muted">${b.tables_count || '—'} таблиц</span></div><div class="pbaseline-sub">${esc(b.source_filename || 'файл')} · ${b.routing_counts?.m_IvrMenu ?? 0} IVR, ${b.routing_counts?.m_CallQueues ?? 0} очередей, ${b.routing_counts?.m_IncomingRoutingTable ?? 0} маршрутов · номеров: ${b.extensions_count ?? 0} · загружен ${esc(fmtDate(b.created_at))}</div></div><div class="pitem-actions"><button class="pbtn pbtn-soft pbtn-sm" type="button" data-sact="open-baseline" data-id="${b.id}" title="Создать новую конфигурацию из образца и открыть её в конструкторе">${icon('layout')} Открыть в конструкторе</button>${b.is_default ? '' : `<button class="pbtn pbtn-ghost pbtn-sm" type="button" data-sact="default-baseline" data-id="${b.id}">Сделать основным</button>`}<button class="pbtn pbtn-danger pbtn-sm pbtn-icon" type="button" data-sact="delete-baseline" data-id="${b.id}" title="Удалить образец" aria-label="Удалить образец">${icon('trash')}</button></div></div>`).join('') : `<div class="pcallout">${icon('info')}<span>Загрузите резервную копию MikoPBX — она станет образцом для открытия схемы в конструкторе и генерации файлов импорта. Подойдёт TAR-архив резервной копии (например, <span class="pcode">backup_*.tar</span>), ZIP, SQL-дамп или <span class="pcode">mikopbx.db</span>.</span></div>`;
       adminHTML = `<div class="psec"><div class="psec-head"><div><h2 class="psec-title">${icon('server')} Серверы MikoPBX</h2><p class="psec-sub">Полные параметры подключения к WEB-интерфейсу и API. Пользователи видят только назначенные им серверы и не получают API-ключ.</p></div><button class="pbtn pbtn-primary" type="button" data-sact="add-server">${icon('plus')} Добавить сервер</button></div><div class="plist">${serverList}</div></div>
-        <div class="psec"><div class="psec-head"><div><h2 class="psec-title">${icon('file')} Образец импорта MikoPBX</h2><p class="psec-sub">Исходный формат — резервная копия MikoPBX. MIKOcfg сохраняет дамп как шаблон и добавляет в него сущности выбранной конфигурации.</p></div></div>
+        <div class="psec"><div class="psec-head"><div><h2 class="psec-title">${icon('file')} Образцы MikoPBX: схема и импорт</h2><p class="psec-sub">Образец — это резервная копия станции. Из него можно открыть редактируемую схему (IVR, очереди, входящие маршруты) и применить её через API, либо использовать как шаблон для TAR-файла полного импорта. Основной образец подставляется в экспорт по умолчанию.</p></div></div>
           <div class="plist" style="margin-bottom:11px">${baselines}</div>
           <form class="pupload" id="pBaselineForm" autocomplete="off"><div class="pfield"><label class="plabel" for="pBaselineName">Название образца</label><input class="pinput" id="pBaselineName" type="text" maxlength="120" placeholder="Например, MikoPBX продаж — декабрь 2026"></div><div class="pfield"><label class="plabel" for="pBaselineFile">Файл резервной копии <small>tar / zip / sql / db, до 130 МБ</small></label><input id="pBaselineFile" type="file" accept=".tar,.gz,.tgz,.zip,.sql,.db,.backup" required></div><button class="pbtn pbtn-soft" type="submit" id="pBaselineUploadBtn">${icon('upload')} Загрузить образец</button></form>
-          <p class="phint" style="margin-top:8px">Загрузка образца доступна только администратору. Файл хранится на сервере MIKOcfg и не публикуется в репозитории.</p></div>`;
+          <p class="phint" style="margin-top:8px">Загрузка и разбор выполняются сразу. Образец хранится в БД MIKOcfg; кнопка «Открыть в конструкторе» создаст из него новую конфигурацию. Для полного переноса настроек используйте экспорт TAR.</p></div>`;
     }
     wrap.innerHTML = `<div class="pv-wrap"><div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Обмен настройками</p><h1 class="pv-title">MikoPBX</h1><p class="pv-sub">Ваши подключения к MikoPBX и обмен настройками. Администратор выдаёт доступ к серверам в локальной сети; API-ключи хранятся в зашифрованном виде и не показываются пользователям.</p></div><div class="pv-actions"><button class="pbtn pbtn-ghost" type="button" data-sact="refresh-view">${icon('refresh')} Обновить</button></div></div>
       <div class="psec"><div class="psec-head"><div><h2 class="psec-title">${icon('server')} Доступные серверы MikoPBX</h2><p class="psec-sub">${state.servers.length ? 'Нажмите на карточке «Проверить API» или «Загрузить из MikoPBX».' : 'Список появится, когда администратор назначит вам сервер.'}</p></div></div><div class="plist">${userCards}</div></div>
@@ -546,6 +566,16 @@
     if (act === 'refresh-view') return loadServersView();
     if (act === 'add-server') return openServerModal(null);
     if (act === 'edit-server') return openServerModal(state.adminServers.find((s) => s.id === Number(id)));
+    if (act === 'open-baseline') {
+      const old = btn.innerHTML; btn.disabled = true; btn.innerHTML = 'Разбираем образец…';
+      try {
+        const res = await api(`/api/admin/baselines/${id}/open`, { method: 'POST', body: {} });
+        toast(`Из образца создана конфигурация: ${res.info.nodes} ${pluralRu(res.info.nodes, ['блок', 'блока', 'блоков'])}, ${res.info.edges} ${pluralRu(res.info.edges, ['связь', 'связи', 'связей'])}.`, 'success', 4500);
+        state.currentConfig = null; await openConfig(res.item.id);
+        if (state.view !== 'editor') { btn.disabled = false; btn.innerHTML = old; }
+      } catch (ex) { toast(ex.message, 'error', 6500); btn.disabled = false; btn.innerHTML = old; }
+      return;
+    }
     if (act === 'delete-server') {
       const s = state.adminServers.find((x) => x.id === Number(id));
       const yes = await confirmModal({ title: 'Удалить сервер MikoPBX?', text: `Сервер «${s?.name || '#' + id}» будет удалён, доступ пользователей к нему прекратится. Сохранённые конфигурации не пострадают.`, confirmLabel: 'Удалить сервер', danger: true }); if (!yes) return;
@@ -575,6 +605,548 @@
       }
     } catch (ex) { toast(ex.message, 'error', 6000); }
     btn.disabled = false; btn.innerHTML = old;
+  }
+
+  // ── Журнал звонков и записи ───────────────────────────────────────────────
+  function callDateISO(d) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function callParseDate(value) {
+    const parts = String(value || '').split('-').map(Number);
+    return new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+  }
+
+  function callShiftDate(value, days) {
+    const d = callParseDate(value); d.setDate(d.getDate() + days); return callDateISO(d);
+  }
+
+  function fmtIsoDate(value) {
+    const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `${m[3]}.${m[2]}.${m[1]}` : '—';
+  }
+
+  function fmtCallStamp(value) {
+    const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return value ? String(value) : '—';
+    return `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}${m[6] ? `:${m[6]}` : ''}`;
+  }
+
+  function fmtCallDate(value) {
+    const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[3]}.${m[2]}.${m[1]}` : '—';
+  }
+
+  function fmtCallTime(value) {
+    const m = String(value || '').match(/[ T](\d{2}:\d{2}(?::\d{2})?)/);
+    return m ? m[1] : '—';
+  }
+
+  function fmtClock(seconds) {
+    let s = Math.max(0, Math.round(Number(seconds) || 0));
+    const h = Math.floor(s / 3600); s %= 3600;
+    const m = Math.floor(s / 60); const sec = s % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+
+  function pluralRu(n, forms) {
+    const abs = Math.abs(Number(n) || 0) % 100;
+    const last = abs % 10;
+    if (abs > 10 && abs < 20) return forms[2];
+    if (last > 1 && last < 5) return forms[1];
+    if (last === 1) return forms[0];
+    return forms[2];
+  }
+
+  function callStatus(value) {
+    const raw = String(value || '').trim().toUpperCase();
+    if (raw === 'ANSWERED') return { label: 'Отвечен', cls: 'pbadge-ok' };
+    if (raw === 'NOANSWER' || raw === 'NO ANSWER') return { label: 'Не отвечен', cls: 'pbadge-warn' };
+    if (raw === 'BUSY') return { label: 'Занято', cls: 'pbadge-warn' };
+    if (raw === 'FAILED') return { label: 'Ошибка', cls: 'pbadge-danger' };
+    if (raw === 'CANCEL') return { label: 'Отменён', cls: 'pbadge-muted' };
+    return { label: value ? String(value) : 'Неизвестно', cls: 'pbadge-muted' };
+  }
+
+  function callMissedBreakdown(summary) {
+    const counts = summary?.by_disposition || {};
+    const order = ['NOANSWER', 'NO ANSWER', 'BUSY', 'FAILED'];
+    const extra = Object.keys(counts).filter((key) => key !== 'ANSWERED' && !order.includes(key));
+    return [...order, ...extra].map((key) => {
+      const count = Number(counts[key] || 0);
+      return count ? `${callStatus(key).label} ${count}` : '';
+    }).filter(Boolean).join(' · ');
+  }
+
+  function defaultCallFilters() {
+    const to = callDateISO(new Date());
+    return {
+      dateFrom: callShiftDate(to, -6), dateTo: to, src_num: '', dst_num: '', did: '', disposition: '',
+      search: '', limit: 50, offset: 0, sort: 'start', order: 'desc', grouped: true,
+    };
+  }
+
+  function callRangeDates(range) {
+    const today = callDateISO(new Date());
+    if (range === 'today') return [today, today];
+    if (range === 'yesterday') { const y = callShiftDate(today, -1); return [y, y]; }
+    if (range === '7') return [callShiftDate(today, -6), today];
+    if (range === '30') return [callShiftDate(today, -29), today];
+    if (range === 'month') { const d = new Date(); d.setDate(1); return [callDateISO(d), today]; }
+    return [callShiftDate(today, -6), today];
+  }
+
+  function callReportRangeDates(period) {
+    const today = callDateISO(new Date());
+    if (period === 'day') return [today, today];
+    if (period === 'week') return [callShiftDate(today, -6), today];
+    if (period === 'month') return [callShiftDate(today, -29), today];
+    if (period === 'year') return [callShiftDate(today, -364), today];
+    return [today, today];
+  }
+
+  function callQuery(filters, serverId, withSummary) {
+    const p = new URLSearchParams();
+    p.set('server_id', String(serverId));
+    p.set('grouped', '1'); p.set('dateFrom', filters.dateFrom); p.set('dateTo', filters.dateTo);
+    for (const key of ['src_num', 'dst_num', 'did', 'disposition', 'search']) {
+      if (filters[key]) p.set(key, filters[key]);
+    }
+    p.set('limit', String(filters.limit || 50)); p.set('offset', String(filters.offset || 0));
+    p.set('sort', filters.sort || 'start'); p.set('order', filters.order || 'desc');
+    if (withSummary) p.set('summary', '1');
+    return '/api/calls?' + p.toString();
+  }
+
+  function readCallFilters() {
+    const cv = state.callView;
+    const form = $('#pCallsFilter');
+    if (!form) return { ...(cv.filters || defaultCallFilters()), offset: 0 };
+    const sortRaw = $('#pCallsSort')?.value || 'start|desc';
+    const [sort, order] = sortRaw.split('|');
+    return {
+      dateFrom: $('#pCallsFrom')?.value || '',
+      dateTo: $('#pCallsTo')?.value || '',
+      src_num: $('#pCallsSrc')?.value.trim() || '',
+      dst_num: $('#pCallsDst')?.value.trim() || '',
+      did: $('#pCallsDid')?.value.trim() || '',
+      disposition: $('#pCallsDisp')?.value || '',
+      search: $('#pCallsSearch')?.value.trim() || '',
+      limit: Number($('#pCallsLimit')?.value || 50),
+      offset: 0, sort: sort || 'start', order: order || 'desc', grouped: true,
+    };
+  }
+
+  function validateCallFilters(filters) {
+    if (!filters.dateFrom || !filters.dateTo) return 'Укажите обе даты периода — «с» и «по».';
+    if (filters.dateFrom > filters.dateTo) return 'Дата «с» не может быть позже даты «по».';
+    const days = Math.round((callParseDate(filters.dateTo) - callParseDate(filters.dateFrom)) / 86400000) + 1;
+    if (!Number.isFinite(days) || days < 1) return 'Некорректный период.';
+    if (days > 365) return 'Период не должен превышать 365 дней.';
+    if (filters.search.length > 255) return 'Строка поиска длиннее 255 символов.';
+    return '';
+  }
+
+  async function loadCallsView() {
+    const cv = state.callView;
+    if (!cv.filters) cv.filters = defaultCallFilters();
+    cv.loading = true; cv.error = ''; cv.requestSeq += 1;
+    renderCallsView();
+    try {
+      const data = await api('/api/servers');
+      cv.servers = data.items || [];
+      if (!cv.servers.length) {
+        cv.serverId = null; cv.items = []; cv.pagination = null; cv.summary = null;
+        cv.report = { enabled: false, smtp_ready: false, available: false, recipient: '' };
+        cv.loading = false; renderCallsView(); return;
+      }
+      if (!cv.servers.some((s) => s.id === cv.serverId)) {
+        cv.serverId = cv.servers[0].id; cv.filters = defaultCallFilters();
+      }
+      await loadCallsData(true);
+    } catch (e) {
+      cv.error = `Не удалось получить список серверов MikoPBX: ${e.message}`;
+      cv.loading = false; cv.servers = []; cv.serverId = null; cv.items = []; cv.pagination = null; cv.summary = null;
+      cv.report = { enabled: false, smtp_ready: false, available: false, recipient: '' };
+      renderCallsView();
+    }
+  }
+
+  async function loadCallsData(withSummary) {
+    const cv = state.callView;
+    if (!cv.serverId || !cv.filters) return;
+    const seq = ++cv.requestSeq;
+    cv.loading = true; cv.error = '';
+    if (withSummary) { cv.summary = null; cv.summaryError = ''; }
+    renderCallsView();
+    try {
+      const res = await api(callQuery(cv.filters, cv.serverId, withSummary));
+      if (seq !== cv.requestSeq) return;
+      cv.items = res.items || []; cv.pagination = res.pagination || null;
+      if (res.report) cv.report = res.report;
+      if (withSummary) { cv.summary = res.summary || null; cv.summaryError = res.summary_error || ''; }
+      else if (res.summary) cv.summary = res.summary;
+    } catch (e) {
+      if (seq !== cv.requestSeq) return;
+      cv.items = []; cv.pagination = null; cv.error = e.message;
+      if (withSummary) { cv.summary = null; cv.summaryError = ''; }
+    } finally {
+      if (seq === cv.requestSeq) {
+        cv.loading = false;
+        if (state.view === 'calls') renderCallsView();
+      }
+    }
+  }
+
+  function callPartyHTML(name, number) {
+    const title = String(name || '').trim() || String(number || '').trim() || '—';
+    const sub = number && number !== title ? String(number) : '';
+    return `<div class="pcalls-party"><strong>${esc(title)}</strong>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`;
+  }
+
+  function callServerOptionsHTML(cv) {
+    return cv.servers.map((s) => `<option value="${s.id}" ${s.id === cv.serverId ? 'selected' : ''}>${esc(s.name)}${s.enabled ? '' : ' (отключён)'}</option>`).join('');
+  }
+
+  function callFiltersHTML(cv) {
+    const f = cv.filters || defaultCallFilters();
+    const report = cv.report || {};
+    const reportReady = Boolean(report.available && report.recipient);
+    const reportTitle = reportReady
+      ? 'Отправить отчёт на email из профиля'
+      : report.enabled
+        ? (report.smtp_ready ? 'Укажите корректный email в профиле пользователя' : 'Почтовый сервер не настроен администратором')
+        : 'Администратор не включил отчёты о звонках на email';
+    const sortValue = `${f.sort || 'start'}|${f.order || 'desc'}`;
+    const sortOptions = [['start|desc', 'Сначала новые'], ['start|asc', 'Сначала старые']].map(([value, label]) => `<option value="${value}" ${sortValue === value ? 'selected' : ''}>${label}</option>`).join('');
+    const limitOptions = [25, 50, 100, 200].map((n) => `<option value="${n}" ${Number(f.limit) === n ? 'selected' : ''}>${n}</option>`).join('');
+    const dispOptions = [['', 'Все статусы'], ['ANSWERED', 'Отвечен'], ['NOANSWER', 'Не отвечен'], ['BUSY', 'Занято'], ['FAILED', 'Ошибка'], ['CANCEL', 'Отменён']].map(([value, label]) => `<option value="${value}" ${String(f.disposition || '') === value ? 'selected' : ''}>${label}</option>`).join('');
+    return `<form class="pcard pcalls-form" id="pCallsFilter" autocomplete="off">
+      <div class="pcalls-form-head">
+        <div class="pfield">
+          <label class="plabel" for="pCallsServer">Сервер MikoPBX <small>журнал CDR станции</small></label>
+          <select class="pselect" id="pCallsServer">${callServerOptionsHTML(cv)}</select>
+        </div>
+        <div class="pcalls-presets">
+          <span class="pcalls-presets-label">Быстрый период</span>
+          <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="range" data-range="today">Сегодня</button>
+          <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="range" data-range="yesterday">Вчера</button>
+          <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="range" data-range="7">7 дней</button>
+          <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="range" data-range="30">30 дней</button>
+          <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="range" data-range="month">Этот месяц</button>
+        </div>
+      </div>
+      <div class="pcalls-grid">
+        <div class="pfield"><label class="plabel" for="pCallsFrom">Дата с</label><input class="pinput" id="pCallsFrom" type="date" value="${attr(f.dateFrom)}" required></div>
+        <div class="pfield"><label class="plabel" for="pCallsTo">Дата по <small>включительно</small></label><input class="pinput" id="pCallsTo" type="date" value="${attr(f.dateTo)}" required></div>
+        <div class="pfield"><label class="plabel" for="pCallsSrc">Откуда <small>номер или имя</small></label><input class="pinput" id="pCallsSrc" type="text" maxlength="64" value="${attr(f.src_num)}" placeholder="+7 906… или Иванов"></div>
+        <div class="pfield"><label class="plabel" for="pCallsDst">Куда <small>номер, имя или DID</small></label><input class="pinput" id="pCallsDst" type="text" maxlength="64" value="${attr(f.dst_num)}" placeholder="101, 8800, voicemail"></div>
+        <div class="pfield"><label class="plabel" for="pCallsDid">DID</label><input class="pinput" id="pCallsDid" type="text" maxlength="64" value="${attr(f.did)}" placeholder="Внешний номер станции"></div>
+        <div class="pfield"><label class="plabel" for="pCallsDisp">Статус</label><select class="pselect" id="pCallsDisp">${dispOptions}</select></div>
+        <div class="pfield span-2"><label class="plabel" for="pCallsSearch">Поиск <small>номер, имя сотрудника или DID</small></label><input class="pinput" id="pCallsSearch" type="search" maxlength="255" value="${attr(f.search)}" placeholder="Например, 9066602928 или админ"></div>
+        <div class="pfield"><label class="plabel" for="pCallsLimit">Показывать <small>записей</small></label><select class="pselect" id="pCallsLimit">${limitOptions}</select></div>
+        <div class="pfield"><label class="plabel" for="pCallsSort">Сортировка</label><select class="pselect" id="pCallsSort">${sortOptions}</select></div>
+      </div>
+      <div class="pcalls-filter-actions">
+        <button class="pbtn pbtn-primary" type="submit" id="pCallsApply">${icon('sliders')} Показать</button>
+        <button class="pbtn pbtn-soft" type="button" data-call-act="report" ${reportReady ? '' : 'disabled'} title="${attr(reportTitle)}">${icon('mail')} Отчёт на email</button>
+        <button class="pbtn pbtn-ghost" type="button" data-call-act="reset">${icon('refresh')} Сбросить</button>
+        <span class="pcalls-filter-hint">${icon('info')} Время — как на станции. Период включительно; до 365 дней.</span>
+      </div>
+    </form>`;
+  }
+
+  function callSummaryHTML(cv) {
+    const summary = cv.summary;
+    if (!summary) return cv.loading ? `<div class="pcard pcard-pad pcalls-summary-loading">${icon('refresh')} Считаем сводку по звонкам…</div>` : '';
+    const coverage = summary.coverage || {};
+    const approx = coverage.truncated ? '≈' : '';
+    const answeredPct = summary.scanned ? Math.round((Number(summary.answered || 0) / Number(summary.scanned)) * 100) : 0;
+    const breakdown = callMissedBreakdown(summary);
+    return `<div class="pstats pcalls-stats">
+        <div class="pstat is-lime"><strong>${Number(summary.total || 0)}</strong><span>${pluralRu(summary.total, ['звонок', 'звонка', 'звонков'])} · источников: ${Number(summary.unique_sources || 0)}</span></div>
+        <div class="pstat"><strong>${approx}${Number(summary.answered || 0)}</strong><span>отвечено${summary.scanned ? ` · ${answeredPct}%` : ''}</span></div>
+        <div class="pstat"><strong>${approx}${Number(summary.unanswered || 0)}</strong><span>без ответа${breakdown ? ` · ${esc(breakdown)}` : ''}</span></div>
+        <div class="pstat is-aqua"><strong>${approx}${fmtClock(summary.total_billsec)}</strong><span>время разговоров${summary.answered ? ` · среднее ${fmtClock(summary.avg_billsec)}` : ''}</span></div>
+      </div>
+      ${coverage.truncated ? `<div class="pcallout pcalls-note">${icon('info')}<span>Сводка рассчитана по первым ${Number(summary.scanned || 0)} из ${Number(summary.total || 0)} звонков. Чтобы получить точные цифры по всей выборке, сузьте период или фильтры.</span></div>` : ''}
+      ${cv.summaryError ? `<div class="pform-error">Сводка недоступна: ${esc(cv.summaryError)}</div>` : ''}`;
+  }
+
+  function callsTableHTML(cv) {
+    if (cv.loading) return `<div class="pcalls-loading">${icon('refresh')} Загружаем звонки из MikoPBX…</div>`;
+    if (cv.error) return `<div class="pform-error" style="margin:16px">${esc(cv.error)}</div>`;
+    if (!cv.items.length) return `<div class="pempty pcalls-empty"><div class="pempty-icon">${icon('phone')}</div><h3>Звонки не найдены</h3><p>Измените период или фильтры. Проверьте, что в MikoPBX ведётся журнал звонков и у API-ключа есть доступ к CDR и записям.</p></div>`;
+    const rows = cv.items.map((group, index) => {
+      const status = callStatus(group.disposition);
+      const legs = Array.isArray(group.records) ? group.records : [];
+      const recCount = Number(group.recording_count != null ? group.recording_count : (group.has_recording ? 1 : 0));
+      const duration = group.totalDuration != null ? group.totalDuration : group.duration;
+      const billsec = group.totalBillsec != null ? group.totalBillsec : group.billsec;
+      const recording = recCount
+        ? `<span class="pbadge pbadge-ok">${icon('play')} ${recCount} ${pluralRu(recCount, ['запись', 'записи', 'записей'])}</span>`
+        : '<span class="pbadge pbadge-muted">нет</span>';
+      const action = recCount
+        ? `<button class="pbtn pbtn-soft pbtn-sm" type="button" data-call-act="open" data-index="${index}">${icon('play')} Слушать</button>`
+        : `<button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="open" data-index="${index}">${icon('info')} Детали</button>`;
+      return `<tr data-calls-row="${index}">
+        <td><div class="pcalls-time">${esc(fmtCallDate(group.start))}</div><div class="pcalls-time-sub">${esc(fmtCallTime(group.start))}</div></td>
+        <td>${callPartyHTML(group.src_name, group.src_num)}</td>
+        <td>${callPartyHTML(group.dst_name, group.dst_num)}</td>
+        <td>${group.did ? `<span class="pcode">${esc(group.did)}</span>` : '—'}</td>
+        <td><span class="pbadge ${status.cls}">${esc(status.label)}</span>${legs.length > 1 ? `<div class="pcalls-legs-count">${legs.length} ${pluralRu(legs.length, ['плечо', 'плеча', 'плеч'])}</div>` : ''}</td>
+        <td class="pcalls-num">${fmtClock(duration)}</td>
+        <td class="pcalls-num">${fmtClock(billsec)}</td>
+        <td>${recording}</td>
+        <td class="pcalls-row-action">${action}</td>
+      </tr>`;
+    }).join('');
+    return `<div class="pcalls-table-scroll">
+      <table class="pcalls-table" aria-label="Журнал звонков MikoPBX">
+        <thead><tr><th>Время</th><th>Откуда</th><th>Куда</th><th>DID</th><th>Статус</th><th>Длительность</th><th>Разговор</th><th>Запись</th><th aria-label="Действие"></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+  }
+
+  function renderCallsView() {
+    const wrap = $('#pv-calls'); if (!wrap) return;
+    const cv = state.callView;
+    const head = `<div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Журнал MikoPBX</p><h1 class="pv-title">Звонки</h1><p class="pv-sub">Кто звонил, когда и откуда — журнал CDR выбранной станции. Фильтруйте по периоду, источнику, назначению, DID, статусу и поиску, слушайте записи и скачивайте их через защищённый прокси MIKOcfg.</p></div><div class="pv-actions"><button class="pbtn pbtn-ghost" type="button" data-call-act="refresh">${icon('refresh')} Обновить</button></div></div>`;
+    if (!cv.servers.length) {
+      let body = '';
+      if (cv.loading) body = `<div class="pcard pcard-pad pcalls-loading">${icon('refresh')} Получаем список доступных серверов MikoPBX…</div>`;
+      else if (cv.error) body = `<div class="pform-error">${esc(cv.error)}</div><div class="prow" style="margin-top:12px"><button class="pbtn pbtn-primary" type="button" data-call-act="reload-servers">${icon('refresh')} Повторить</button><button class="pbtn pbtn-ghost" type="button" data-call-act="go-servers">${icon('server')} Открыть MikoPBX</button></div>`;
+      else body = `<div class="pempty"><div class="pempty-icon">${icon('phone')}</div><h3>Нет доступных серверов MikoPBX</h3><p>Администратор MIKOcfg назначает пользователю серверы, по которым можно смотреть журнал звонков и слушать записи. После назначения вернитесь на эту вкладку.</p><button class="pbtn pbtn-primary" type="button" data-call-act="go-servers">${icon('server')} Перейти к MikoPBX</button></div>`;
+      wrap.innerHTML = `<div class="pv-wrap">${head}${body}</div>`;
+      return;
+    }
+    const f = cv.filters || defaultCallFilters();
+    const p = cv.pagination;
+    const total = p ? Number(p.total || 0) : 0;
+    const offset = p ? Number(p.offset || 0) : 0;
+    const limit = p ? Number(p.limit || f.limit || 50) : Number(f.limit || 50);
+    const from = total ? offset + 1 : 0;
+    const to = p ? Math.min(offset + limit, total) : 0;
+    const pager = p && total > 0 ? `<div class="pcalls-pager">
+      <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="prev" ${offset <= 0 ? 'disabled' : ''}>${icon('arrow')} Назад</button>
+      <span class="pcalls-pager-info">Показано ${from}–${to} из ${total} · страница ${Math.floor(offset / limit) + 1}</span>
+      <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="next" ${p.hasMore ? '' : 'disabled'}>Вперёд ${icon('arrow')}</button>
+    </div>` : '';
+    wrap.innerHTML = `<div class="pv-wrap">${head}
+      ${callFiltersHTML(cv)}
+      ${callSummaryHTML(cv)}
+      <div class="pcard pcalls-table-card">
+        <div class="pcalls-table-head">
+          <div><h2 class="psec-title">${icon('phone')} Журнал звонков</h2><p class="psec-sub">Период: ${esc(fmtIsoDate(f.dateFrom))} — ${esc(fmtIsoDate(f.dateTo))}${p ? ` · найдено ${total} ${pluralRu(total, ['звонок', 'звонка', 'звонков'])}` : ''}.</p></div>
+          <button class="pbtn pbtn-ghost pbtn-sm" type="button" data-call-act="export" ${cv.items.length && !cv.loading ? '' : 'disabled'} title="Скачать текущую страницу журнала в CSV">${icon('download')} CSV страницы</button>
+        </div>
+        ${callsTableHTML(cv)}
+        ${pager}
+      </div>
+    </div>`;
+  }
+
+  function openCallDetails(index) {
+    const cv = state.callView;
+    const group = cv.items[Number(index)];
+    if (!group) { toast('Звонок не найден в загруженной странице. Обновите журнал.', 'error'); return; }
+    const server = cv.servers.find((s) => s.id === cv.serverId);
+    const legs = Array.isArray(group.records) ? group.records : [group];
+    const status = callStatus(group.disposition);
+    const recCount = Number(group.recording_count != null ? group.recording_count : (group.has_recording ? 1 : 0));
+    const meta = (label, value) => `<div><span>${esc(label)}</span><b>${value}</b></div>`;
+    const legsHTML = legs.map((leg, legIndex) => {
+      const legStatus = callStatus(leg.disposition);
+      const hasRec = Boolean(leg.has_recording && leg.id != null);
+      const audio = hasRec ? `<div class="pcalls-audio">
+          <audio controls preload="none" src="/api/calls/recording?server_id=${encodeURIComponent(cv.serverId)}&id=${encodeURIComponent(leg.id)}"></audio>
+          <a class="pbtn pbtn-ghost pbtn-sm" href="/api/calls/recording?server_id=${encodeURIComponent(cv.serverId)}&id=${encodeURIComponent(leg.id)}&download=1">${icon('download')} Скачать</a>
+        </div>` : `<p class="phint" style="margin-top:9px">Записи этого плеча нет — возможно, запись отключена в MikoPBX или файл недоступен.</p>`;
+      return `<div class="pcalls-leg">
+        <div class="pcalls-leg-head"><strong>Плечо ${legIndex + 1} <span class="pbadge ${legStatus.cls}">${esc(legStatus.label)}</span></strong><span class="pcalls-time-sub">${esc(fmtCallStamp(leg.start))}${leg.endtime ? ` — ${esc(fmtCallTime(leg.endtime))}` : ''}</span></div>
+        <div class="pcalls-leg-grid">
+          <div><span>Откуда</span>${callPartyHTML(leg.src_name, leg.src_num)}</div>
+          <div><span>Куда</span>${callPartyHTML(leg.dst_name, leg.dst_num)}</div>
+          <div><span>Линия входа</span><b>${esc(leg.from_account || '—')}</b></div>
+          <div><span>Канал назначения</span><b>${esc(leg.dst_chan || '—')}</b></div>
+          <div><span>Длительность</span><b>${fmtClock(leg.duration)}</b></div>
+          <div><span>Разговор</span><b>${fmtClock(leg.billsec)}</b></div>
+          <div><span>ID CDR</span><b>${esc(leg.id ?? '—')}</b></div>
+        </div>
+        ${audio}
+      </div>`;
+    }).join('');
+    const body = `<div class="pcalls-details">
+      <div class="pcalls-detail-grid">
+        ${meta('Время', esc(fmtCallStamp(group.start)))}
+        ${meta('Откуда', esc([group.src_name, group.src_num].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ') || '—'))}
+        ${meta('Куда', esc([group.dst_name, group.dst_num].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ') || '—'))}
+        ${meta('DID', group.did ? `<span class="pcode">${esc(group.did)}</span>` : '—')}
+        ${meta('Статус', `<span class="pbadge ${status.cls}">${esc(status.label)}</span>`)}
+        ${meta('Длительность', fmtClock(group.totalDuration != null ? group.totalDuration : group.duration))}
+        ${meta('Разговор', fmtClock(group.totalBillsec != null ? group.totalBillsec : group.billsec))}
+        ${meta('Записей', `${recCount} ${pluralRu(recCount, ['запись', 'записи', 'записей'])}`)}
+        ${meta('Связка звонка', `<span class="pcode">${esc(group.linkedid || '—')}</span>`)}
+      </div>
+      <h4 class="pcalls-details-title">${icon('phone')} Плечи звонка <small>${legs.length} ${pluralRu(legs.length, ['плечо', 'плеча', 'плеч'])}</small></h4>
+      ${legsHTML}
+    </div>`;
+    openModal({
+      title: `Звонок · ${fmtCallStamp(group.start)}`,
+      subtitle: `${server?.name || 'MikoPBX'} · ${group.linkedid || ''}`,
+      body, wide: true,
+      footer: `<button class="pbtn pbtn-ghost" type="button" data-pclose>Закрыть</button>`,
+    });
+  }
+
+  function callReportFilterSummary(filters) {
+    const parts = [];
+    if (filters.src_num) parts.push(`Откуда: ${filters.src_num}`);
+    if (filters.dst_num) parts.push(`Куда: ${filters.dst_num}`);
+    if (filters.did) parts.push(`DID: ${filters.did}`);
+    if (filters.disposition) parts.push(`Статус: ${callStatus(filters.disposition).label}`);
+    if (filters.search) parts.push(`Поиск: ${filters.search}`);
+    return parts.length ? parts.join(' · ') : 'Дополнительные фильтры не заданы — в отчёт войдут все звонки за выбранный период.';
+  }
+
+  function openCallsReportModal() {
+    const cv = state.callView;
+    const report = cv.report || {};
+    if (!(report.available && report.recipient)) { toast('Отправка отчётов на email сейчас недоступна. Проверьте настройки почты у администратора.', 'error', 5500); return; }
+    const filters = readCallFilters();
+    const server = cv.servers.find((s) => s.id === cv.serverId);
+    const recipient = report.recipient;
+    const [start, end] = callReportRangeDates('day');
+    const periods = [
+      ['day', 'День (сегодня)'], ['week', 'Неделя (7 дней)'], ['month', 'Месяц (30 дней)'],
+      ['year', 'Год (365 дней)'], ['custom', 'Произвольный период'],
+    ];
+    const periodOptions = periods.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+    const body = `<form id="pCallsReportForm" autocomplete="off">
+      <div class="pform-grid">
+        <div class="pfield span-2"><label class="plabel" for="pReportRecipient">Получатель</label><input class="pinput" id="pReportRecipient" type="email" value="${attr(recipient)}" readonly><p class="phint">Отчёт отправляется только на email из профиля пользователя. Почтовый сервер задаёт администратор MIKOcfg.</p></div>
+        <div class="pfield"><label class="plabel" for="pReportPeriod">Период отчёта</label><select class="pselect" id="pReportPeriod">${periodOptions}</select></div>
+        <div class="pfield"><label class="plabel">Что попадёт в письмо</label><div class="pcalls-report-filters">${icon('mail')} <span>Сводка, последние 50 звонков и CSV-вложение с полным списком (до 2000 звонков).</span></div></div>
+        <div class="pfield"><label class="plabel" for="pReportFrom">Дата с <small>для произвольного периода</small></label><input class="pinput" id="pReportFrom" type="date" value="${start}" readonly></div>
+        <div class="pfield"><label class="plabel" for="pReportToDate">Дата по <small>включительно</small></label><input class="pinput" id="pReportToDate" type="date" value="${end}" readonly></div>
+        <div class="pfield span-2"><label class="plabel">Фильтры из журнала</label><div class="pcalls-report-filters">${icon('sliders')} <span>${esc(callReportFilterSummary(filters))}</span></div><p class="phint">Период выбирается здесь и заменяет даты фильтра журнала; остальные фильтры сохраняются.</p></div>
+      </div>
+      <div class="pform-error" id="pReportError" hidden></div>
+    </form>`;
+    const root = openModal({
+      title: 'Отчёт о звонках на email',
+      subtitle: `${server?.name || 'MikoPBX'} · ${recipient}`,
+      body, wide: true,
+      footer: `<button class="pbtn pbtn-ghost" type="button" data-pclose>Отмена</button><button class="pbtn pbtn-primary" type="submit" form="pCallsReportForm" id="pCallsReportSubmit">${icon('mail')} Отправить отчёт</button>`,
+    });
+    const periodSelect = $('#pReportPeriod', root);
+    const fromInput = $('#pReportFrom', root), toInput = $('#pReportToDate', root);
+    const syncPeriod = () => {
+      const period = periodSelect.value;
+      const editable = period === 'custom';
+      fromInput.readOnly = !editable; toInput.readOnly = !editable;
+      if (!editable) { const dates = callReportRangeDates(period); fromInput.value = dates[0]; toInput.value = dates[1]; }
+    };
+    periodSelect.addEventListener('change', syncPeriod);
+    $('#pCallsReportForm', root).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#pReportError', root); err.hidden = true;
+      const period = periodSelect.value;
+      const dateFrom = fromInput.value, dateTo = toInput.value;
+      if (period === 'custom') {
+        const message = validateCallFilters({ ...filters, dateFrom, dateTo });
+        if (message) { err.textContent = message; err.hidden = false; return; }
+      }
+      const btn = $('#pCallsReportSubmit', root); btn.disabled = true; const old = btn.innerHTML; btn.innerHTML = 'Отправляем…';
+      try {
+        const res = await api('/api/calls/report', {
+          method: 'POST',
+          body: {
+            server_id: cv.serverId, period, dateFrom, dateTo,
+            src_num: filters.src_num, dst_num: filters.dst_num, did: filters.did,
+            disposition: filters.disposition, search: filters.search, sort: filters.sort, order: filters.order,
+          },
+        });
+        closeModal();
+        toast(`${res.message || 'Отчёт отправлен.'}${res.truncated ? ' Выборка ограничена — см. примечание в письме.' : ''}`, 'success', 5500);
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.innerHTML = old; }
+    });
+  }
+
+  function exportCallsCsv() {
+    const cv = state.callView;
+    if (!cv.items.length) { toast('На текущей странице нет звонков для экспорта.', 'info'); return; }
+    const cell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const rows = [['Время', 'Откуда', 'Имя источника', 'Куда', 'DID', 'Статус', 'Длительность, с', 'Разговор, с', 'Записей', 'LinkedID']];
+    cv.items.forEach((g) => {
+      rows.push([
+        g.start || '', g.src_num || '', g.src_name || '', g.dst_num || '', g.did || '',
+        callStatus(g.disposition).label, g.totalDuration != null ? g.totalDuration : (g.duration || 0),
+        g.totalBillsec != null ? g.totalBillsec : (g.billsec || 0),
+        g.recording_count != null ? g.recording_count : (g.has_recording ? 1 : 0), g.linkedid || '',
+      ]);
+    });
+    const csv = '\ufeff' + rows.map((row) => row.map(cell).join(';')).join('\r\n') + '\r\n';
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = `calls_${cv.filters.dateFrom}_${cv.filters.dateTo}.csv`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('CSV текущей страницы сохранён.', 'success');
+  }
+
+  async function submitCallFilters() {
+    const cv = state.callView;
+    const filters = readCallFilters();
+    const error = validateCallFilters(filters);
+    if (error) { toast(error, 'error'); return; }
+    cv.filters = filters;
+    await loadCallsData(true);
+  }
+
+  async function applyCallRange(range) {
+    const cv = state.callView;
+    const filters = readCallFilters();
+    const [dateFrom, dateTo] = callRangeDates(range);
+    filters.dateFrom = dateFrom; filters.dateTo = dateTo;
+    const error = validateCallFilters(filters);
+    if (error) { toast(error, 'error'); return; }
+    cv.filters = filters;
+    await loadCallsData(true);
+  }
+
+  async function onCallsClick(e) {
+    const btn = e.target.closest('[data-call-act]'); if (!btn) return;
+    const act = btn.dataset.callAct;
+    if (act === 'refresh' || act === 'reload-servers') return loadCallsView();
+    if (act === 'go-servers') return showView('servers');
+    if (act === 'reset') { state.callView.filters = defaultCallFilters(); return loadCallsData(true); }
+    if (act === 'range') return applyCallRange(btn.dataset.range);
+    if (act === 'export') return exportCallsCsv();
+    if (act === 'report') return openCallsReportModal();
+    if (act === 'open') return openCallDetails(btn.dataset.index);
+    if (act === 'prev' || act === 'next') {
+      const cv = state.callView; const p = cv.pagination; if (!p) return;
+      const limit = Number(p.limit || cv.filters.limit || 50);
+      const offset = act === 'prev' ? Math.max(0, Number(p.offset || 0) - limit) : Number(p.offset || 0) + limit;
+      cv.filters = { ...cv.filters, offset, limit };
+      await loadCallsData(false);
+    }
+  }
+
+  function onCallsSubmit(e) {
+    if (e.target && e.target.id === 'pCallsFilter') { e.preventDefault(); submitCallFilters(); }
+  }
+
+  function onCallsChange(e) {
+    if (e.target && e.target.id === 'pCallsServer') {
+      const cv = state.callView; const sid = Number(e.target.value);
+      if (!cv.servers.some((s) => s.id === sid)) return;
+      cv.serverId = sid; if (!cv.filters) cv.filters = defaultCallFilters();
+      cv.filters = { ...cv.filters, offset: 0 };
+      loadCallsData(true);
+    }
   }
 
   // ── Администрирование пользователей ──────────────────────────────────────
@@ -661,7 +1233,7 @@
         <div class="pfield"><label class="plabel" for="pnEmailUser">Логин SMTP</label><input class="pinput" id="pnEmailUser" type="text" value="${attr(data.username)}" placeholder="необязательно"></div>
         <div class="pfield span-2"><label class="plabel" for="pnEmailPass">Пароль SMTP <small>${data.password_set ? 'сохранён — пустое значение не меняет' : 'не задан'}</small></label><input class="pinput" id="pnEmailPass" type="password" autocomplete="new-password" placeholder="${data.password_set ? '•••••••••••• (не менять)' : 'Пароль SMTP'}"></div>
         <div class="pfield"><label class="plabel" for="pnEmailFrom">Отправитель</label><input class="pinput" id="pnEmailFrom" type="email" value="${attr(data.from)}" placeholder="mikocfg@example.ru"></div>
-        <div class="pfield"><label class="plabel" for="pnEmailTo">Получатели <small>через запятую</small></label><input class="pinput" id="pnEmailTo" type="text" value="${attr(data.to)}" placeholder="admin@example.ru, ops@example.ru"></div></div>` :
+        <div class="pfield"><label class="plabel" for="pnEmailTo">Получатели уведомлений <small>через запятую</small></label><input class="pinput" id="pnEmailTo" type="text" value="${attr(data.to)}" placeholder="admin@example.ru, ops@example.ru"></div></div>` :
       mm ? `<div class="pfield"><label class="plabel" for="pnMmUrl">Webhook URL <small>${data.webhook_set ? 'сохранён — пустое значение не меняет' : 'не задан'}</small></label><input class="pinput" id="pnMmUrl" type="password" autocomplete="new-password" placeholder="${data.webhook_set ? '•••••••••••• (не менять)' : 'https://chat.example.ru/hooks/…'}"></div>
         <div class="pform-grid" style="margin-top:10px"><div class="pfield"><label class="plabel" for="pnMmChannel">Канал <small>необязательно</small></label><input class="pinput" id="pnMmChannel" type="text" value="${attr(data.channel)}" placeholder="mikocfg-alerts"></div><div class="pfield"><label class="plabel" for="pnMmUser">Имя бота</label><input class="pinput" id="pnMmUser" type="text" value="${attr(data.username || 'MIKOcfg')}" placeholder="MIKOcfg"></div></div>` :
       `<div class="pfield"><label class="plabel" for="pnWhUrl">URL приёмника <small>${data.url_set ? 'сохранён — пустое значение не меняет' : 'не задан'}</small></label><input class="pinput" id="pnWhUrl" type="password" autocomplete="new-password" placeholder="${data.url_set ? '•••••••••••• (не менять)' : 'https://example.ru/hooks/mikocfg'}"></div>
@@ -687,8 +1259,10 @@
     wrap.innerHTML = `<div class="pv-wrap"><div class="pv-head"><div class="pv-head-copy"><p class="peyebrow">Системные параметры</p><h1 class="pv-title">Настройки MIKOcfg</h1><p class="pv-sub">Глобальные лимиты копий конфигураций и каналы уведомлений. Секреты (пароли SMTP, webhook-адреса) шифруются на сервере и никогда не возвращаются в браузер в открытом виде.</p></div><div class="pv-actions"><button class="pbtn pbtn-primary" type="button" id="pSettingsSave">${icon('save')} Сохранить настройки</button></div></div>
       <form id="pSettingsForm" autocomplete="off">
         <div class="psec"><div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">${icon('configs')} Копии конфигураций</h4><p class="pcard-sub">Общий лимит — сколько конфигураций (включая копии) может хранить один пользователь. Персональный лимит задаётся в карточке пользователя.</p></div></div><div class="pform-grid"><div class="pfield"><label class="plabel" for="pSetCopyLimit">Лимит копий по умолчанию <small>1–100</small></label><input class="pinput" id="pSetCopyLimit" type="number" min="1" max="100" step="1" required value="${st.config_copy_limit}"></div><div class="pfield"><label class="plabel" for="pSetExtStart">Начальный внутренний номер для IVR/очередей <small>100–99999</small></label><input class="pinput" id="pSetExtStart" type="number" min="100" max="99999" step="1" required value="${st.mikopbx_extension_start}"></div></div></div></div>
+        <div class="psec"><div class="pcard pcard-pad"><div class="pcard-head"><div><h4 class="pcard-title">${icon('mail')} Отчёты о звонках на email</h4><p class="pcard-sub">Пользователи смогут отправлять отчёт по звонкам на свой email из вкладки «Звонки». Используется SMTP-сервер из блока «Электронная почта» ниже; включать канал уведомлений необязательно — достаточно заполнить сервер, порт и отправителя.</p></div><label class="pswitch" title="Разрешить отчёты о звонках"><input type="checkbox" id="pReportEnabled" ${st.call_reports?.enabled ? 'checked' : ''}><span></span></label></div>
+          <div class="pcallout">${icon('info')}<span>${n.email.host && n.email.from ? `Почтовый сервер: <span class="pcode">${esc(n.email.host)}:${esc(n.email.port)}</span> · отправитель <span class="pcode">${esc(n.email.from)}</span>` : 'Почтовый сервер пока не заполнен. Укажите SMTP-сервер, порт и отправителя в блоке «Электронная почта» — без этого отчёты не отправляются.'}</span></div></div></div>
         <div class="psec"><div class="psec-head"><div><h2 class="psec-title">${icon('webhook')} Уведомления</h2><p class="psec-sub">Каждое событие (сохранение, копирование, экспорт, применение, создание пользователя) отправляется во все включённые каналы. Кнопка «Проверить» сначала сохраняет форму, затем отправляет тестовое сообщение.</p></div></div>
-          <div class="pnotify-grid">${notifChannelHTML('email', n.email, 'Электронная почта', 'mail', 'Письма о событиях MIKOcfg')}${notifChannelHTML('mattermost', n.mattermost, 'Mattermost', 'chat', 'Входящий webhook канала')}${notifChannelHTML('webhook', n.webhook, 'Произвольный webhook', 'webhook', 'HTTP POST с JSON события')}</div>
+          <div class="pnotify-grid">${notifChannelHTML('email', n.email, 'Электронная почта', 'mail', 'Письма о событиях и SMTP для отчётов')}${notifChannelHTML('mattermost', n.mattermost, 'Mattermost', 'chat', 'Входящий webhook канала')}${notifChannelHTML('webhook', n.webhook, 'Произвольный webhook', 'webhook', 'HTTP POST с JSON события')}</div>
           <div class="pform-error" id="pSettingsError" hidden></div></div>
       </form>
       <div class="psec"><div class="psec-head"><div><h2 class="psec-title">${icon('clock')} Журнал уведомлений</h2><p class="psec-sub">Последние 25 попыток отправки</p></div></div>${logs}</div></div>`;
@@ -706,7 +1280,7 @@
 
   async function saveSettingsView(showToast) {
     const err = $('#pSettingsError'); if (err) err.hidden = true;
-    const payload = { config_copy_limit: Number($('#pSetCopyLimit').value), mikopbx_extension_start: Number($('#pSetExtStart').value), notifications: collectNotifications() };
+    const payload = { config_copy_limit: Number($('#pSetCopyLimit').value), mikopbx_extension_start: Number($('#pSetExtStart').value), notifications: collectNotifications(), call_reports: { enabled: Boolean($('#pReportEnabled')?.checked) } };
     try {
       const res = await api('/api/admin/settings', { method: 'PUT', body: payload });
       state.settings = res;
@@ -792,6 +1366,9 @@
     if (act === 'exchange') return openExchangeModal(id);
   });
   $('#pv-servers').addEventListener('click', onServersClick);
+  $('#pv-calls').addEventListener('click', onCallsClick);
+  $('#pv-calls').addEventListener('submit', onCallsSubmit);
+  $('#pv-calls').addEventListener('change', onCallsChange);
   $('#pv-admin').addEventListener('click', onAdminClick);
 
   // ── Старт ────────────────────────────────────────────────────────────────

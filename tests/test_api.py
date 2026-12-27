@@ -1,4 +1,4 @@
-"""Интеграционные тесты MIKOcfg 1.0.1 (stdlib unittest, без внешних библиотек)."""
+"""Интеграционные тесты MIKOcfg 1.0.3 (stdlib unittest, без внешних библиотек)."""
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +15,9 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 # Важно: окружение задаётся до импорта mikocfg (config читает его при импорте).
 _TMP = tempfile.mkdtemp(prefix="mikocfg-tests-")
@@ -26,7 +28,7 @@ os.environ["MIKOCFG_ENCRYPTION_KEY"] = "unit-test-encryption-key-0123456789"
 os.environ["MIKOCFG_HOST"] = "127.0.0.1"
 os.environ["MIKOCFG_PORT"] = "0"
 
-from mikocfg import config, db, mikopbx, notifications, server, security, __version__  # noqa: E402
+from mikocfg import calls, config, db, mikopbx, notifications, server, security, __version__  # noqa: E402
 
 # Тесты не засоряют stderr access-логами встроенного сервера.
 server.Handler.log_message = lambda self, fmt, *args: None
@@ -45,7 +47,38 @@ INSERT INTO m_Extensions(number,type,callerid,userid,show_in_phonebook,public_ac
 INSERT INTO m_Extensions(number,type,callerid,userid,show_in_phonebook,public_access,is_general_user_number) VALUES('hangup','SYSTEM','hangup',NULL,'1','0','0');
 INSERT INTO m_SoundFiles(name,path,category) VALUES('welcome.mp3','/storage/welcome.mp3','custom');
 INSERT INTO m_IvrMenu(uniqid,extension,audio_message_id,name,timeout,timeout_extension,allow_enter_any_internal_extension,number_of_repeat,description) VALUES('IVR-OLD00001','7000','','Старое меню',7,'hangup','0',3,'Базовое меню');
+INSERT INTO m_IvrMenuActions(ivr_menu_id,digits,extension) VALUES('IVR-OLD00001','1','100');
 INSERT INTO m_Extensions(number,type,callerid,userid,show_in_phonebook,public_access,is_general_user_number) VALUES('7000','IVR MENU','Старое меню',NULL,'1','1','0');
+""".strip() + "\n"
+
+
+def roundtrip_mikopbx_sql() -> str:
+    """Снимок MikoPBX с существующими IVR, очередью, двумя маршрутами и «Нерабочим временем»."""
+    return minimal_mikopbx_sql() + """
+CREATE TABLE m_OutWorkTimes (id INTEGER PRIMARY KEY AUTOINCREMENT, date_from TEXT, date_to TEXT,
+  weekday_from INTEGER, weekday_to INTEGER, time_from TEXT, time_to TEXT, action TEXT, extension TEXT,
+  audio_message_id INTEGER, description TEXT, allowRestriction TEXT, priority INTEGER, calType TEXT,
+  calUrl TEXT, calUser TEXT, calSecret TEXT);
+INSERT INTO m_OutWorkTimes(id,date_from,date_to,weekday_from,weekday_to,time_from,time_to,action,extension,
+  audio_message_id,description,allowRestriction,priority,calType,calUrl,calUser,calSecret)
+  VALUES(7,'','',1,5,'00:00','09:00','extension','7000',0,'Будни: 00:00-09:00','0',1,'timeframe','','','');
+INSERT INTO m_Extensions(number,type,callerid,userid,show_in_phonebook,public_access,is_general_user_number)
+  VALUES('7002','QUEUE','Старая очередь',NULL,'1','1','0');
+INSERT INTO m_Extensions(number,type,callerid,userid,show_in_phonebook,public_access,is_general_user_number)
+  VALUES('101','SIP','Второй оператор',NULL,'1','1','0');
+INSERT INTO m_CallQueues(uniqid,name,extension,strategy,seconds_to_ring_each_member,seconds_for_wrapup,
+  recive_calls_while_on_a_call,caller_hear,announce_position,announce_hold_time,timeout_to_redirect_to_extension,
+  timeout_extension,redirect_to_extension_if_unanswered,redirect_to_extension_if_empty,description,
+  number_unanswered_calls_to_redirect,number_repeat_unanswered_to_redirect,callerid_prefix,
+  redirect_to_extension_if_repeat_exceeded,periodic_announce_sound_id,moh_sound_id,periodic_announce_frequency)
+  VALUES('QUEUE-OLD0001','Старая очередь','7002','linear','18',5,'1','ringing',1,0,32,'voicemail','','voicemail',
+  'Исходная очередь',1,1,'','','','',NULL);
+INSERT INTO m_CallQueueMembers(queue,extension,priority) VALUES('QUEUE-OLD0001','100',1);
+INSERT INTO m_CallQueueMembers(queue,extension,priority) VALUES('QUEUE-OLD0001','101',2);
+INSERT INTO m_IncomingRoutingTable(id,rulename,number,extension,provider,priority,timeout,action,note,audio_message_id)
+  VALUES(15,'','','7002','SIP-TEST',1,120,'','catch-all',6);
+INSERT INTO m_IncomingRoutingTable(id,rulename,number,extension,provider,priority,timeout,action,note,audio_message_id)
+  VALUES(1,'','','100','',9999,300,'extension','',NULL);
 """.strip() + "\n"
 
 
@@ -94,11 +127,48 @@ class ApiClient:
 
 class MockMikoState:
     def __init__(self):
-        self.ivrs = [{"id": "IVR-EXIST01", "name": "Старое IVR", "extension": "7001", "actions": [{"digits": "1", "extension": "100"}]}]
-        self.queues = [{"id": "QUEUE-EXIST1", "name": "Старая очередь", "extension": "7002", "strategy": "ringall", "timeout_extension": "hangup"}]
+        self.ivrs = [{"id": "IVR-EXIST01", "name": "Старое IVR", "extension": "7001", "timeout": 7, "number_of_repeat": 3,
+                      "timeout_extension": "hangup", "audio_message_id": "", "allow_enter_any_internal_extension": False,
+                      "actions": [{"digits": "1", "extension": "100"}]}]
+        self.queues = [{"id": "QUEUE-EXIST1", "name": "Старая очередь", "extension": "7002", "strategy": "ringall",
+                        "seconds_to_ring_each_member": "15", "timeout_to_redirect_to_extension": 60,
+                        "timeout_extension": "hangup", "redirect_to_extension_if_empty": "hangup",
+                        "redirect_to_extension_if_unanswered": "", "members": [{"extension": "100", "priority": 1}],
+                        "seconds_for_wrapup": 5, "recive_calls_while_on_a_call": False, "announce_position": True,
+                        "announce_hold_time": False, "caller_hear": "ringing", "periodic_announce_frequency": None,
+                        "number_unanswered_calls_to_redirect": 1, "number_repeat_unanswered_to_redirect": 1,
+                        "callerid_prefix": "", "redirect_to_extension_if_repeat_exceeded": "",
+                        "periodic_announce_sound_id": "", "moh_sound_id": ""}]
+        self.offwork = [{"id": "7", "description": "Будни: 00:00-09:00", "calType": "timeframe",
+                         "date_from": "", "date_to": "", "weekday_from": "1", "weekday_to": "5",
+                         "time_from": "00:00", "time_to": "09:00", "priority": 1,
+                         "allowRestriction": False, "action": "extension", "extension": "7001",
+                         "audio_message_id": ""}]
         self.routes = [{"id": 10, "rulename": "Старый маршрут", "number": "111", "extension": "7001", "priority": 1, "note": ""}]
         self.extensions = [{"number": "100", "type": "SIP"}, {"number": "7001", "type": "IVR MENU"}]
         self.calls = []
+        # Синтетический журнал: группа из двух плеч (IVR → голосовая почта)
+        # с записями и отдельный отвеченный звонок без записи.
+        self.cdr_records = [
+            {
+                "id": 156, "start": "2026-12-27 18:04:58.482", "endtime": "2026-12-27 18:05:11.469",
+                "src_num": "+79066602928", "src_name": "89066602928", "dst_num": "8701", "dst_name": "",
+                "did": "admin", "disposition": "NOANSWER", "recordingfile": "/storage/usbdisk1/mikopbx/astspool/monitor/call-156.webm",
+                "duration": 13, "billsec": 0, "linkedid": "mikopbx-1",
+            },
+            {
+                "id": 157, "start": "2026-12-27 18:05:11.000", "endtime": "2026-12-27 18:05:20.000",
+                "src_num": "+79066602928", "src_name": "89066602928", "dst_num": "voicemail", "dst_name": "",
+                "did": "admin", "disposition": "ANSWERED", "recordingfile": "/storage/usbdisk1/mikopbx/astspool/monitor/call-157.webm",
+                "duration": 9, "billsec": 9, "linkedid": "mikopbx-1",
+            },
+            {
+                "id": 158, "start": "2026-12-27 18:10:00.000", "endtime": "2026-12-27 18:10:30.000",
+                "src_num": "+79990000000", "src_name": "Тестовый абонент", "dst_num": "100", "dst_name": "Оператор",
+                "did": "", "disposition": "ANSWERED", "recordingfile": "",
+                "duration": 30, "billsec": 25, "linkedid": "mikopbx-2",
+            },
+        ]
 
     def list_for(self, kind):
         return getattr(self, kind)
@@ -108,7 +178,11 @@ class MockMikoState:
         item = dict(payload)
         if kind == "routes":
             item["id"] = max([int(x.get("id") or 0) for x in arr] + [0]) + 1
-        item.setdefault("id", ("IVR-" if kind == "ivrs" else "QUEUE-") + hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8].upper())
+        elif kind == "offwork":
+            item["id"] = str(max([int(x.get("id") or 0) for x in arr] + [0]) + 1)
+        elif kind in ("ivrs", "queues"):
+            prefix = "IVR-" if kind == "ivrs" else "QUEUE-"
+            item.setdefault("id", prefix + hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8].upper())
         arr.append(item)
         return item
 
@@ -135,20 +209,169 @@ class MockMikoHandler(BaseHTTPRequestHandler):
             self._send(401, {"success": False, "messages": {"error": ["Invalid token"]}}); return False
         return True
 
+    @staticmethod
+    def _token(rid) -> str:
+        return hashlib.sha1(f"recording-{rid}".encode()).hexdigest()
+
+    def _with_urls(self, record: dict) -> dict:
+        out = dict(record)
+        if out.get("recordingfile"):
+            token = self._token(out["id"])
+            out["playback_url"] = f"/pbxcore/api/v3/cdr:playback?token={token}"
+            out["download_url"] = f"/pbxcore/api/v3/cdr:download?token={token}"
+        else:
+            out["recordingfile"] = ""
+            out["playback_url"] = ""
+            out["download_url"] = ""
+        return out
+
+    def _send_raw(self, status, data: bytes, content_type="audio/webm"):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _cdr_groups(self, params: dict):
+        def first(name):
+            return (params.get(name) or [""])[0]
+        records = list(self.state.cdr_records)
+        date_from, date_to = first("dateFrom"), first("dateTo")
+        if date_from:
+            records = [r for r in records if r["start"][:10] >= date_from]
+        if date_to:
+            records = [r for r in records if r["start"][:10] < date_to]
+        for name in ("src_num", "dst_num", "did"):
+            value = first(name).lower()
+            if value:
+                records = [r for r in records if value in str(r.get(name) or "").lower()]
+        disposition = first("disposition").upper()
+        if disposition:
+            records = [r for r in records if str(r.get("disposition") or "").upper() == disposition]
+        search = first("search").lower()
+        if search:
+            records = [r for r in records if search in (str(r.get("src_num") or "") + " " + str(r.get("dst_num") or "") + " " + str(r.get("src_name") or "") + " " + str(r.get("did") or "")).lower()]
+        linkedid = first("linkedid")
+        if linkedid:
+            records = [r for r in records if r.get("linkedid") == linkedid]
+
+        grouped = (first("grouped") or "true").lower() not in ("0", "false", "no", "off")
+        sort = first("sort") or "start"
+        order = (first("order") or "desc").lower()
+
+        def sort_value(item):
+            if sort == "id":
+                return int(item.get("id") or 0)
+            if sort in ("duration", "billsec"):
+                return int(item.get(sort) or 0)
+            return str(item.get(sort) or "")
+
+        if grouped:
+            by_linked = {}
+            for record in records:
+                by_linked.setdefault(record["linkedid"], []).append(record)
+            items = []
+            for linked, legs in by_linked.items():
+                legs = sorted(legs, key=lambda r: (r["start"], r["id"]))
+                first_leg = legs[0]
+                group = {
+                    "linkedid": linked, "start": first_leg["start"],
+                    "src_num": first_leg["src_num"], "src_name": first_leg.get("src_name", ""),
+                    "dst_num": first_leg["dst_num"], "dst_name": first_leg.get("dst_name", ""),
+                    "did": first_leg.get("did", ""),
+                    "disposition": "ANSWERED" if any(r.get("disposition") == "ANSWERED" for r in legs) else first_leg.get("disposition", ""),
+                    "totalDuration": sum(int(r.get("duration") or 0) for r in legs),
+                    "totalBillsec": sum(int(r.get("billsec") or 0) for r in legs),
+                    "records": [self._with_urls(r) for r in legs],
+                }
+                for leg in legs:
+                    if leg.get("did"):
+                        group["dst_num"] = leg["did"]
+                        group["dst_name"] = ""
+                        group["did"] = leg["did"]
+                items.append(group)
+            if sort == "id":
+                items.sort(key=lambda g: max(int(r["id"]) for r in g["records"]), reverse=(order == "desc"))
+            elif sort == "start":
+                items.sort(key=lambda g: max(r["start"] for r in g["records"]), reverse=(order == "desc"))
+            else:
+                items.sort(key=lambda g: str(g.get(sort) or ""), reverse=(order == "desc"))
+        else:
+            items = [self._with_urls(r) for r in records]
+            items.sort(key=sort_value, reverse=(order == "desc"))
+
+        limit = int(first("limit") or 50)
+        offset = int(first("offset") or 0)
+        page = items[offset:offset + limit]
+        return {
+            "records": page,
+            "pagination": {"total": len(items), "limit": limit, "offset": offset, "hasMore": offset + limit < len(items)},
+        }
+
     def _kind(self, path):
         prefix = "/pbxcore/api/v3"
         if path.startswith(prefix):
             path = path[len(prefix):]
-        for prefix, kind in [("/ivr-menu", "ivrs"), ("/call-queues", "queues"), ("/incoming-routes", "routes")]:
+        for prefix, kind in [("/ivr-menu", "ivrs"), ("/call-queues", "queues"), ("/incoming-routes", "routes"),
+                             ("/off-work-times", "offwork")]:
             if path.startswith(prefix):
                 return kind
         return None
 
     def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path, params = parsed.path, urllib.parse.parse_qs(parsed.query)
+        # Публичный токен записи, как в MikoPBX: Bearer здесь не требуется.
+        if path in ("/pbxcore/api/v3/cdr:playback", "/pbxcore/api/v3/cdr:download"):
+            token = (params.get("token") or [""])[0]
+            for record in self.state.cdr_records:
+                if record.get("recordingfile") and token == self._token(record["id"]):
+                    return self._send_raw(200, f"mock-recording-{record['id']}".encode())
+            return self._send(404, {"result": False, "messages": {"error": ["Invalid or expired playback token"]}})
         if not self._auth(): return
-        path = self.path.split("?", 1)[0]
+        if path == "/pbxcore/api/v3/sysinfo:getInfo":
+            text = "──────── PBXVersion ────────\n\n3.0.0-mock\n\n──────── Environment ────────\n"
+            return self._send(200, {"result": True, "data": {"content": text}})
         if path == "/pbxcore/api/v3/sysinfo":
-            return self._send(200, {"success": True, "data": {"version": "3.0.0-mock", "hostname": "mock-mikopbx"}})
+            # Реальный MikoPBX 2026.11.1 не поддерживает getList у sysinfo.
+            return self._send(422, {"result": False, "messages": {"error": ["Unknown action - getList in MikoPBX\\PBXCoreREST\\Lib\\SysinfoManagementProcessor"]}})
+        if path == "/pbxcore/api/v3/cdr":
+            return self._send(200, {"result": True, "data": self._cdr_groups(params)})
+        if path == "/pbxcore/api/v3/cdr:getMetadata":
+            starts = [r["start"] for r in self.state.cdr_records]
+            return self._send(200, {"result": True, "data": {"earliestDate": min(starts) if starts else "", "latestDate": max(starts) if starts else "", "hasRecords": bool(starts)}})
+        if path.startswith("/pbxcore/api/v3/cdr/"):
+            record_id = path.rsplit("/", 1)[-1]
+            record = next((r for r in self.state.cdr_records if str(r["id"]) == record_id), None)
+            if not record:
+                return self._send(404, {"result": False, "messages": {"error": ["CDR record not found"]}})
+            return self._send(200, {"result": True, "data": self._with_urls(record)})
+        if path == "/pbxcore/api/v3/off-work-times":
+            return self._send(200, {"result": True, "data": self.state.offwork})
+        if path.startswith("/pbxcore/api/v3/off-work-times/"):
+            rid = path.rsplit("/", 1)[-1]
+            item = next((r for r in self.state.offwork if str(r.get("id")) == rid), None)
+            if not item:
+                return self._send(404, {"result": False, "messages": {"error": ["off-work-time not found"]}})
+            return self._send(200, {"result": True, "data": item})
+        if path.startswith("/pbxcore/api/v3/ivr-menu/"):
+            rid = path.rsplit("/", 1)[-1]
+            item = next((r for r in self.state.ivrs if str(r.get("id")) == rid), None)
+            if not item:
+                return self._send(404, {"result": False, "messages": {"error": ["ivr not found"]}})
+            return self._send(200, {"result": True, "data": item})
+        if path.startswith("/pbxcore/api/v3/call-queues/"):
+            rid = path.rsplit("/", 1)[-1]
+            item = next((r for r in self.state.queues if str(r.get("id")) == rid), None)
+            if not item:
+                return self._send(404, {"result": False, "messages": {"error": ["queue not found"]}})
+            return self._send(200, {"result": True, "data": item})
+        if path.startswith("/pbxcore/api/v3/incoming-routes/"):
+            rid = path.rsplit("/", 1)[-1]
+            item = next((r for r in self.state.routes if str(r.get("id")) == rid), None)
+            if not item:
+                return self._send(404, {"result": False, "messages": {"error": ["route not found"]}})
+            return self._send(200, {"result": True, "data": item})
         if path == "/pbxcore/api/v3/extensions":
             return self._send(200, {"success": True, "data": self.state.extensions})
         kind = self._kind(path)
@@ -174,6 +397,17 @@ class MockMikoHandler(BaseHTTPRequestHandler):
         rid = path.rsplit("/", 1)[-1]; payload = self._body(); item = self.state.update(kind, rid, payload)
         if not item: return self._send(404, {"success": False, "messages": "not found"})
         self.state.calls.append(("PUT", kind, item)); self._send(200, {"success": True, "data": item})
+
+    def do_PATCH(self):
+        if not self._auth(): return
+        path = self.path.split("?", 1)[0]; kind = self._kind(path)
+        if not kind: return self._send(404, {"success": False})
+        rid = path.rsplit("/", 1)[-1]; payload = self._body(); arr = self.state.list_for(kind)
+        current = next((item for item in arr if str(item.get("id")) == str(rid)), None)
+        if not current: return self._send(404, {"success": False, "messages": "not found"})
+        merged = {**current, **payload, "id": current["id"]}
+        item = self.state.update(kind, rid, merged)
+        self.state.calls.append(("PATCH", kind, item)); self._send(200, {"success": True, "data": item})
 
 
 class WebhookCapture(BaseHTTPRequestHandler):
@@ -313,6 +547,9 @@ class MikoCfgTests(unittest.TestCase):
     # 5. Настройки, лимиты и уведомления (Mattermost + webhook)
     def test_05_settings_notifications(self):
         a = self.admin
+        st, initial = a.json("GET", "/api/admin/settings")
+        self.assertFalse(initial["call_reports"]["enabled"]); self.assertFalse(initial["call_reports"]["smtp_ready"])
+        a.json("PUT", "/api/admin/settings", {"call_reports": {"enabled": True}}, expect=422)
         hook = f"http://127.0.0.1:{self.webhook_port}/custom"
         mm = f"http://127.0.0.1:{self.webhook_port}/hooks/mm"
         st, data = a.json("PUT", "/api/admin/settings", {"config_copy_limit": 5, "mikopbx_extension_start": 7600, "notifications": {
@@ -352,8 +589,21 @@ class MikoCfgTests(unittest.TestCase):
         sql = minimal_mikopbx_sql()
         raw = sql.encode("utf-8")
         st, _, body = a.raw("POST", "/api/admin/baselines", raw, {"Content-Type": "application/octet-stream", "X-Filename": "mini.sql", "X-Baseline-Name": urllib.parse.quote("Мини-образец"), "X-Set-Default": "1"}, expect=201)
-        data = json.loads(body.decode()); self.assertEqual(data["item"]["name"], "Мини-образец"); self.assertTrue(data["item"]["is_default"]); self.assertEqual(data["item"]["extensions_count"], 3)
+        data = json.loads(body.decode()); bid = data["item"]["id"]; self.assertEqual(data["item"]["name"], "Мини-образец"); self.assertTrue(data["item"]["is_default"]); self.assertEqual(data["item"]["extensions_count"], 3)
         list_data = a.json("GET", "/api/admin/baselines")[1]; self.assertEqual(len(list_data["items"]), 1)
+        # Образец открывается в конструкторе как редактируемая схема и создаёт конфигурацию.
+        self.user.json("POST", f"/api/admin/baselines/{bid}/open", {}, expect=403)
+        st, opened = a.json("POST", f"/api/admin/baselines/{bid}/open", {}, expect=201)
+        self.assertIn("Из образца", opened["item"]["name"])
+        info = opened["info"]; self.assertGreaterEqual(info["ivr_menus"], 1); self.assertGreaterEqual(info["nodes"], 3); self.assertGreaterEqual(info["edges"], 2)
+        nodes = opened["item"]["graph"]["nodes"]; types = [n["type"] for n in nodes]
+        self.assertIn("start", types); self.assertIn("ivr", types); self.assertIn("extension", types)
+        ivr_node = next(n for n in nodes if n["type"] == "ivr")
+        self.assertEqual(ivr_node["props"]["items"][0]["key"], "1"); self.assertEqual(ivr_node["props"]["items"][0]["label"], "100")
+        ext_node = next(n for n in nodes if n["type"] == "extension"); self.assertEqual(ext_node["props"]["number"], "100")
+        self.assertTrue(any(e["from"] == ivr_node["id"] and e["fromPort"] == "1" and e["to"] == ext_node["id"] for e in opened["item"]["graph"]["edges"]))
+        a.json("POST", "/api/admin/baselines/999/open", {}, expect=404)
+        self.assertEqual(len(a.json("GET", "/api/admin/baselines")[1]["items"]), 1)
         # Схема с IVR, очередью, DID-условием и неподдерживаемым playback
         graph = {"version": 1, "nodes": [
             {"id": "n1", "type": "start", "x": 20, "y": 200, "props": {}},
@@ -408,15 +658,21 @@ class MikoCfgTests(unittest.TestCase):
         plan = self.user.json("GET", f"/api/configs/{cid}/exchange-plan")[1]["plan"]
         self.assertTrue(any("Голосовое сообщение" in w for w in plan["warnings"])); self.assertTrue(any("без участников" in w for w in plan["warnings"]))
         self.__class__.export_cfg_id = cid
+        self.__class__.export_graph = graph
 
-    # 7. REST-обмен с мок-MikoPBX: тест, применение, повтор, импорт
+    # 7. REST-обмен с мок-MikoPBX: тест, применение только админом, повтор, импорт
     def test_07_rest_exchange(self):
-        u = self.user; sid = self.server_id; cid = self.export_cfg_id
+        u = self.user; a = self.admin; sid = self.server_id; cid = self.export_cfg_id
         st, res = u.json("POST", f"/api/servers/{sid}/test", {}); self.assertTrue(res["ok"], res); self.assertEqual(res["result"]["version"], "3.0.0-mock")
-        st, res = u.json("POST", f"/api/configs/{cid}/apply/{sid}", {}); self.assertTrue(res["ok"], res); s = res["summary"]; self.assertEqual(s["failed"], 0); self.assertEqual(s["created"], 3)
+        self.assertIn("/sysinfo:getInfo", res["result"]["endpoint"])
+        # Клиент не может применять схемы к живой MikoPBX.
+        u.json("POST", f"/api/configs/{cid}/apply/{sid}", {}, expect=403)
+        st, admin_cfg = a.json("POST", "/api/configs", {"name": "Админ-экспорт", "description": "Применение только администратором", "graph": self.export_graph}, expect=201)
+        admin_cid = admin_cfg["item"]["id"]
+        st, res = a.json("POST", f"/api/configs/{admin_cid}/apply/{sid}", {}); self.assertTrue(res["ok"], res); s = res["summary"]; self.assertEqual(s["failed"], 0); self.assertEqual(s["created"], 3)
         self.assertEqual(len(MockMikoHandler.state.ivrs), 2); self.assertEqual(len(MockMikoHandler.state.queues), 2); self.assertEqual(len(MockMikoHandler.state.routes), 2)
         # Повторное применение обновляет, а не дублирует
-        st, res2 = u.json("POST", f"/api/configs/{cid}/apply/{sid}", {}); s2 = res2["summary"]; self.assertEqual(s2["created"], 0); self.assertEqual(s2["updated"], 3); self.assertEqual(s2["failed"], 0)
+        st, res2 = a.json("POST", f"/api/configs/{admin_cid}/apply/{sid}", {}); s2 = res2["summary"]; self.assertEqual(s2["created"], 0); self.assertEqual(s2["updated"], 3); self.assertEqual(s2["failed"], 0)
         self.assertEqual(len(MockMikoHandler.state.ivrs), 2); self.assertEqual(len(MockMikoHandler.state.queues), 2); self.assertEqual(len(MockMikoHandler.state.routes), 2)
         created_ivr = next(x for x in MockMikoHandler.state.ivrs if x["id"].startswith("IVR-") and x["id"] != "IVR-EXIST01"); self.assertEqual(created_ivr["actions"][0]["extension"], "7601")
         # Импорт из MikoPBX создаёт новую конфигурацию с блоками
@@ -425,7 +681,122 @@ class MikoCfgTests(unittest.TestCase):
         self.assertEqual(len(u.json("GET", "/api/configs")[1]["items"]), before + 1)
         self.assertEqual(len(u.json("GET", "/api/configs")[1]["items"]), before + 1)
 
-    def test_08_admin_protections_and_delete(self):
+    # 8. Журнал звонков: фильтры, сводка, права и прослушивание записей
+    def test_08_calls_statistics_and_recordings(self):
+        u = self.user; sid = self.server_id
+        base = f"/api/calls?server_id={sid}&dateFrom=2026-12-27&dateTo=2026-12-27"
+        # Пока администратор не включил отчёты, пользователь получает понятный 403.
+        u.json("POST", "/api/calls/report", {"server_id": sid, "period": "custom", "dateFrom": "2026-12-27", "dateTo": "2026-12-27"}, expect=403)
+        a = self.admin
+        st, settings = a.json("PUT", "/api/admin/settings", {
+            "notifications": {"email": {"enabled": False, "host": "smtp.example.test", "port": 587, "security": "starttls", "username": "", "password": "", "from": "mikocfg@example.test", "to": ""}},
+            "call_reports": {"enabled": True},
+        })
+        self.assertTrue(settings["call_reports"]["enabled"]); self.assertTrue(settings["call_reports"]["smtp_ready"])
+        st, data = u.json("GET", base + "&summary=1")
+        self.assertEqual(data["pagination"]["total"], 2)
+        self.assertEqual(len(data["items"]), 2)
+        self.assertEqual(data["server"]["name"], "Mock MikoPBX")
+        self.assertTrue(data["report"]["available"]); self.assertEqual(data["report"]["recipient"], "operator2@example.test")
+        first = data["items"][0]
+        self.assertIn("recording_count", first)
+        self.assertIn("has_recording", first)
+        group = next(g for g in data["items"] if g["linkedid"] == "mikopbx-1")
+        self.assertEqual(group["recording_count"], 2); self.assertTrue(group["has_recording"])
+        self.assertEqual(len(group["records"]), 2); self.assertTrue(group["records"][0]["has_recording"])
+        # Внутренние пути и временные токены не должны попадать в браузер.
+        dumped = json.dumps(data, ensure_ascii=False)
+        self.assertNotIn("playback_url", dumped); self.assertNotIn("download_url", dumped)
+        self.assertNotIn("recordingfile", dumped); self.assertNotIn("/storage/", dumped)
+        summary = data["summary"]
+        self.assertEqual(summary["total"], 2); self.assertEqual(summary["scanned"], 2); self.assertFalse(summary["coverage"]["truncated"])
+        self.assertEqual(summary["answered"], 2); self.assertEqual(summary["unanswered"], 0)
+        self.assertEqual(summary["total_duration"], 52); self.assertEqual(summary["total_billsec"], 34)
+        self.assertEqual(summary["unique_sources"], 2); self.assertEqual(summary["by_disposition"]["ANSWERED"], 2)
+
+        # Фильтры по полям и страницы.
+        st, src = u.json("GET", base + "&src_num=79066602928"); self.assertEqual(src["pagination"]["total"], 1)
+        self.assertEqual(src["items"][0]["linkedid"], "mikopbx-1")
+        st, did = u.json("GET", base + "&did=admin"); self.assertEqual(did["pagination"]["total"], 1)
+        st, search = u.json("GET", base + "&search=" + urllib.parse.quote("Тестовый")); self.assertEqual(search["pagination"]["total"], 1)
+        self.assertEqual(search["items"][0]["linkedid"], "mikopbx-2")
+        st, noans = u.json("GET", base + "&disposition=NOANSWER"); self.assertEqual(noans["pagination"]["total"], 1)
+        self.assertEqual(calls.parse_filters({"disposition": ["CANCEL"]})["disposition"], "CANCEL")
+        st, page1 = u.json("GET", base + "&limit=1&summary=1")
+        self.assertEqual(len(page1["items"]), 1); self.assertEqual(page1["pagination"]["total"], 2); self.assertTrue(page1["pagination"]["hasMore"])
+        # Сводка считается по всем группам, даже если на странице одна.
+        self.assertEqual(page1["summary"]["scanned"], 2)
+        st, flat = u.json("GET", base + "&grouped=false"); self.assertEqual(flat["pagination"]["total"], 3)
+        self.assertTrue(all("has_recording" in x for x in flat["items"]))
+        u.json("GET", f"/api/calls?server_id={sid}&dateFrom=2026-12-27", expect=422)
+        u.json("GET", f"/api/calls?server_id={sid}&dateFrom=2026-12-28&dateTo=2026-12-27", expect=422)
+        u.json("GET", f"/api/calls?server_id={sid}&dateFrom=2024-01-01&dateTo=2026-12-27", expect=422)
+        u.json("GET", "/api/calls", expect=422)
+        self.user2.json("GET", base, expect=403)
+
+        # Запись отдаётся только через авторизованный прокси, с inline/attachment и Range.
+        rec = f"/api/calls/recording?server_id={sid}&id=156"
+        st, headers, body = u.raw("GET", rec, expect=200)
+        self.assertEqual(body, b"mock-recording-156"); self.assertIn("audio/", headers.get("Content-Type", ""))
+        self.assertEqual(headers.get("Accept-Ranges"), "bytes"); self.assertIn("inline", headers.get("Content-Disposition", ""))
+        st, headers, body = u.raw("GET", rec, headers={"Range": "bytes=0-3"}, expect=206)
+        self.assertEqual(body, b"mock"); self.assertEqual(headers.get("Content-Range"), "bytes 0-3/18")
+        st, headers, body = u.raw("GET", rec, headers={"Range": "bytes=4-"}, expect=206)
+        self.assertEqual(body, b"-recording-156"); self.assertEqual(headers.get("Content-Range"), "bytes 4-17/18")
+        st, headers, body = u.raw("GET", rec, headers={"Range": "bytes=999-"}, expect=416)
+        self.assertEqual(body, b""); self.assertEqual(headers.get("Content-Range"), "bytes */18")
+        st, headers, body = u.raw("GET", rec + "&download=1", expect=200)
+        self.assertEqual(body, b"mock-recording-156"); self.assertIn("attachment", headers.get("Content-Disposition", ""))
+        st, headers, body = u.raw("HEAD", rec, expect=200); self.assertEqual(body, b"")
+        u.json("GET", f"/api/calls/recording?server_id={sid}&id=158", expect=404)
+        u.json("GET", f"/api/calls/recording?server_id={sid}&id=999", expect=404)
+        u.json("GET", f"/api/calls/recording?server_id={sid}&id=abc", expect=422)
+        self.user2.json("GET", rec, expect=403)
+
+        # Периоды отчёта и email-отправка (SMTP подменяем, письмо не уходит наружу).
+        self.assertEqual(calls.apply_report_period({"period": "day"}, date(2026, 12, 27))["dateFrom"], "2026-12-27")
+        week = calls.apply_report_period({"period": "week"}, date(2026, 12, 27))
+        self.assertEqual((week["dateFrom"], week["dateTo"]), ("2026-12-21", "2026-12-27"))
+        month = calls.apply_report_period({"period": "month"}, date(2026, 12, 27))
+        self.assertEqual((month["dateFrom"], month["dateTo"]), ("2026-11-28", "2026-12-27"))
+        year = calls.apply_report_period({"period": "year"}, date(2026, 12, 27))
+        self.assertEqual((year["dateFrom"], year["dateTo"]), ("2025-12-28", "2026-12-27"))
+        with self.assertRaises(ValueError):
+            calls.apply_report_period({"period": "custom"}, date(2026, 12, 27))
+
+        captured = {}
+        def fake_send_email(cfg, subject, text, **kwargs):
+            captured.update({"cfg": cfg, "subject": subject, "text": text, **kwargs})
+            return True, "Письмо отправлено получателям: 1"
+        with mock.patch.object(notifications, "send_email", side_effect=fake_send_email):
+            st, report = u.json("POST", "/api/calls/report", {
+                "server_id": sid, "period": "custom", "dateFrom": "2026-12-27", "dateTo": "2026-12-27",
+            })
+        self.assertTrue(report["ok"]); self.assertEqual(report["recipient"], "operator2@example.test")
+        self.assertEqual(report["dateFrom"], "2026-12-27"); self.assertEqual(report["total"], 2)
+        self.assertEqual(captured["recipients"], "operator2@example.test")
+        self.assertEqual(captured["cfg"]["host"], "smtp.example.test")
+        self.assertIn("Mock MikoPBX", captured["subject"]); self.assertIn("27.12.2026", captured["subject"])
+        self.assertIn("MIKOcfg · Отчёт о звонках", captured["text"])
+        self.assertIn("+79066602928", captured["html"]); self.assertIn("+79990000000", captured["html"])
+        self.assertEqual(len(captured["attachments"]), 1)
+        csv_name, csv_type, csv_data = captured["attachments"][0]
+        self.assertEqual((csv_name, csv_type), ("calls_2026-12-27_2026-12-27.csv", "text/csv"))
+        self.assertTrue(csv_data.startswith(b"\xef\xbb\xbf")); self.assertIn("+79066602928", csv_data.decode("utf-8-sig"))
+        self.assertIn("Линия входа", csv_data.decode("utf-8-sig"))
+        # Ошибка SMTP возвращает 502 и пишется в журнал.
+        with mock.patch.object(notifications, "send_email", return_value=(False, "SMTP down")):
+            u.json("POST", "/api/calls/report", {
+                "server_id": sid, "period": "custom", "dateFrom": "2026-12-27", "dateTo": "2026-12-27",
+            }, expect=502)
+        con = db.connect()
+        logs = [dict(r) for r in con.execute("SELECT channel,event,status,detail FROM notification_log WHERE event='calls.report' ORDER BY id")]
+        audits = [r[0] for r in con.execute("SELECT action FROM audit_log WHERE action='calls.report'")]
+        con.close()
+        self.assertEqual(logs[0]["status"], "ok"); self.assertEqual(logs[-1]["status"], "error"); self.assertIn("SMTP down", logs[-1]["detail"])
+        self.assertEqual(len(audits), 2)
+
+    def test_09_admin_protections_and_delete(self):
         a = self.admin
         # Нельзя удалить/отключить себя или последнего администратора
         a.json("DELETE", "/api/admin/users/1", expect=409)
@@ -442,6 +813,180 @@ class MikoCfgTests(unittest.TestCase):
         a.json("DELETE", f"/api/admin/users/{viewer['id']}", expect=200)
         # Выход завершает сессию
         c = ApiClient(self.base); c.login("operator", "OperatorPass123"); c.json("POST", "/api/auth/logout", {}); c.json("GET", "/api/auth/me", expect=401)
+
+    def test_10_pull_and_plan_preserve_details(self):
+        previous_state = MockMikoHandler.state
+        self.addCleanup(setattr, MockMikoHandler, "state", previous_state)
+        MockMikoHandler.state = MockMikoState()
+        client = mikopbx.MikoPBXClient(f"http://127.0.0.1:{self.mock_port}", "test-api-key", verify_tls=False)
+
+        graph, info = mikopbx.pull_graph_from_mikopbx(client)
+        self.assertEqual((info["ivr_menus"], info["call_queues"], info["incoming_routes"], info["outwork_times"]),
+                         (1, 1, 1, 1))
+        self.assertEqual(info["outwork_groups"], 1)
+        start = next(n for n in graph["nodes"] if n["type"] == "start")
+        self.assertEqual([(r["id"], r["number"], r["extension"]) for r in start["props"]["sourceRoutes"]],
+                         [("10", "111", "7001")])
+        queue = next(n for n in graph["nodes"] if n["type"] == "queue")
+        self.assertEqual(queue["props"]["sourceId"], "QUEUE-EXIST1")
+        self.assertEqual(queue["props"]["failover"],
+                         {"timeout": "hangup", "empty": "hangup", "unanswered": "", "primary": "hangup"})
+        self.assertEqual(queue["props"]["sourceSettings"]["seconds_for_wrapup"], 5)
+        ivr = next(n for n in graph["nodes"] if n["type"] == "ivr")
+        self.assertEqual((ivr["props"]["sourceId"], ivr["props"]["sourceName"], ivr["props"]["timeout"]),
+                         ("IVR-EXIST01", "Старое IVR", 7))
+        condition = next(n for n in graph["nodes"] if n["type"] == "condition")
+        self.assertEqual(condition["props"]["conditionKind"], "outwork")
+        self.assertEqual([r["id"] for r in condition["props"]["outworkRules"]], ["7"])
+
+        plan = mikopbx.build_plan(graph, config_id=91, config_name="Roundtrip")
+        self.assertEqual(plan["warnings"], [])
+        self.assertEqual(plan["entry_extension"], "7001")
+        self.assertEqual(plan["stats"], {"ivr_menus": 1, "call_queues": 1, "incoming_routes": 1,
+                                         "outwork_times": 1, "warnings": 0})
+        ivr_plan = plan["resources"]["ivr_menus"][0]
+        self.assertEqual((ivr_plan["id"], ivr_plan["extension"], ivr_plan["name"]),
+                         ("IVR-EXIST01", "7001", "Старое IVR"))
+        self.assertTrue(ivr_plan["imported"])
+        queue_plan = plan["resources"]["call_queues"][0]
+        self.assertEqual((queue_plan["id"], queue_plan["extension"], queue_plan["strategy"]),
+                         ("QUEUE-EXIST1", "7002", "ringall"))
+        self.assertEqual((queue_plan["timeout_to_redirect_to_extension"], queue_plan["timeout_extension"],
+                          queue_plan["redirect_to_extension_if_unanswered"], queue_plan["redirect_to_extension_if_empty"]),
+                         (60, "hangup", "", "hangup"))
+        self.assertEqual(queue_plan["seconds_for_wrapup"], 5)
+        route_plan = plan["resources"]["incoming_routes"][0]
+        self.assertEqual((route_plan["id"], route_plan["number"], route_plan["extension"]),
+                         ("10", "111", "7001"))
+        self.assertTrue(route_plan["imported"])
+        outwork_plan = plan["resources"]["outwork_times"][0]
+        self.assertEqual((outwork_plan["id"], outwork_plan["extension"], outwork_plan["calType"]),
+                         ("7", "7001", "timeframe"))
+
+        result = mikopbx.push_plan(client, plan)
+        self.assertEqual((result["created"], result["updated"], result["failed"]), (0, 4, 0))
+        self.assertEqual((len(MockMikoHandler.state.ivrs), len(MockMikoHandler.state.queues),
+                          len(MockMikoHandler.state.routes), len(MockMikoHandler.state.offwork)), (1, 1, 1, 1))
+        queue_state = MockMikoHandler.state.queues[0]
+        self.assertEqual((queue_state["id"], queue_state["redirect_to_extension_if_unanswered"],
+                          queue_state["redirect_to_extension_if_empty"]), ("QUEUE-EXIST1", "", "hangup"))
+        self.assertEqual((queue_state["seconds_for_wrapup"], queue_state["caller_hear"]), (5, "ringing"))
+        self.assertEqual(MockMikoHandler.state.ivrs[0]["id"], "IVR-EXIST01")
+        self.assertEqual(MockMikoHandler.state.routes[0]["id"], 10)
+        self.assertEqual(MockMikoHandler.state.offwork[0]["id"], "7")
+        repeat = mikopbx.push_plan(client, plan)
+        self.assertEqual((repeat["created"], repeat["updated"], repeat["failed"]), (0, 4, 0))
+        self.assertEqual(len(MockMikoHandler.state.offwork), 1)
+
+    def test_11_tar_roundtrip_preserves_imported_entities(self):
+        sql = roundtrip_mikopbx_sql()
+        graph, info = mikopbx.pull_graph_from_baseline(sql)
+        self.assertEqual((info["ivr_menus"], info["call_queues"], info["incoming_routes"], info["outwork_times"]),
+                         (1, 1, 2, 1))
+        queue = next(n for n in graph["nodes"] if n["type"] == "queue")
+        self.assertEqual(queue["props"]["members"], ["100", "101"])
+        self.assertEqual(queue["props"]["strategy"], "linear")
+        self.assertEqual(queue["props"]["failover"],
+                         {"timeout": "voicemail", "empty": "voicemail", "unanswered": "", "primary": "voicemail"})
+        plan = mikopbx.build_plan(graph, config_id=92, config_name="TAR roundtrip")
+        self.assertEqual(plan["stats"]["incoming_routes"], 2)
+        self.assertEqual(plan["warnings"], [])
+
+        def tar_dump():
+            data, _name, stats = mikopbx.generate_mikopbx_backup(sql, plan, 92, "TAR roundtrip")
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tf:
+                return tf.extractfile("/cf/conf/mikopbx.db").read().decode("utf-8"), stats
+
+        dump, stats = tar_dump()
+        self.assertEqual((stats["ivr_menus"], stats["call_queues"], stats["incoming_routes"], stats["outwork_times"]),
+                         (1, 1, 2, 1))
+        con = sqlite3.connect(":memory:")
+        try:
+            con.executescript(dump)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM m_IvrMenu").fetchone()[0], 1)
+            ivr_row = con.execute(
+                "SELECT extension, timeout, timeout_extension, audio_message_id, allow_enter_any_internal_extension, "
+                "number_of_repeat, description FROM m_IvrMenu WHERE uniqid = 'IVR-OLD00001'"
+            ).fetchone()
+            self.assertEqual(tuple(ivr_row), ("7000", 7, "hangup", "", "0", 3, "Базовое меню"))
+            self.assertEqual(con.execute("SELECT digits, extension FROM m_IvrMenuActions WHERE ivr_menu_id = 'IVR-OLD00001'").fetchall(),
+                             [("1", "100")])
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM m_CallQueues").fetchone()[0], 1)
+            queue_row = con.execute(
+                "SELECT extension, strategy, seconds_to_ring_each_member, seconds_for_wrapup, "
+                "recive_calls_while_on_a_call, caller_hear, announce_position, announce_hold_time, "
+                "timeout_to_redirect_to_extension, timeout_extension, redirect_to_extension_if_unanswered, "
+                "redirect_to_extension_if_empty, description, number_unanswered_calls_to_redirect "
+                "FROM m_CallQueues WHERE uniqid = 'QUEUE-OLD0001'"
+            ).fetchone()
+            self.assertEqual(tuple(queue_row), ("7002", "linear", "18", 5, "1", "ringing", 1, 0, 32, "voicemail",
+                                                "", "voicemail", "Исходная очередь", 1))
+            members = con.execute("SELECT extension, priority FROM m_CallQueueMembers WHERE queue = 'QUEUE-OLD0001' ORDER BY priority").fetchall()
+            self.assertEqual([tuple(x) for x in members], [("100", 1), ("101", 2)])
+            routes = [tuple(r) for r in con.execute(
+                "SELECT id, number, extension, provider, priority, timeout, action, note, audio_message_id "
+                "FROM m_IncomingRoutingTable ORDER BY id"
+            ).fetchall()]
+            self.assertEqual(routes, [(1, "", "100", "", 9999, 300, "extension", "", None),
+                                      (15, "", "7002", "SIP-TEST", 1, 120, "", "catch-all", "6")])
+            outwork = con.execute(
+                "SELECT id, weekday_from, weekday_to, time_from, time_to, priority, action, extension, "
+                "description, calType, calUrl FROM m_OutWorkTimes"
+            ).fetchall()
+            self.assertEqual([tuple(x) for x in outwork],
+                             [(7, 1, 5, "00:00", "09:00", 1, "extension", "7000", "Будни: 00:00-09:00", "timeframe", "")])
+        finally:
+            con.close()
+
+        dump2, _stats2 = tar_dump()
+        con = sqlite3.connect(":memory:")
+        try:
+            con.executescript(dump2)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM m_IvrMenu").fetchone()[0], 1)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM m_CallQueues").fetchone()[0], 1)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM m_IncomingRoutingTable").fetchone()[0], 2)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM m_OutWorkTimes").fetchone()[0], 1)
+        finally:
+            con.close()
+
+
+class EmailCompositionTests(unittest.TestCase):
+    def test_send_email_html_and_attachment(self):
+        sent = {}
+
+        class FakeSMTP:
+            def __init__(self, host, port, timeout=None):
+                sent["connect"] = (host, port)
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+            def ehlo(self):
+                pass
+            def starttls(self, context=None):
+                pass
+            def login(self, *args):
+                pass
+            def send_message(self, msg, from_addr=None, to_addrs=None):
+                sent.update({"msg": msg, "from": from_addr, "to": to_addrs})
+
+        cfg = {"enabled": False, "host": "smtp.example.test", "port": 25, "security": "none", "username": "", "password": "", "from": "mikocfg@example.test", "to": ""}
+        with mock.patch.object(notifications.smtplib, "SMTP", FakeSMTP):
+            ok, detail = notifications.send_email(
+                cfg, "Тема отчёта", "plain body", recipients="user@example.test", html="<b>html body</b>",
+                attachments=[("calls.csv", "text/csv", b"\xef\xbb\xbfa;b\r\n")],
+            )
+        self.assertTrue(ok, detail)
+        msg = sent["msg"]
+        self.assertEqual(msg["Subject"], "Тема отчёта"); self.assertEqual(msg["To"], "user@example.test")
+        self.assertEqual(sent["to"], ["user@example.test"]); self.assertEqual(sent["from"], "mikocfg@example.test")
+        self.assertTrue(msg.is_multipart())
+        self.assertIn("plain body", msg.get_body(preferencelist=("plain",)).get_content())
+        self.assertIn("<b>html body</b>", msg.get_body(preferencelist=("html",)).get_content())
+        attachments = list(msg.iter_attachments())
+        self.assertEqual(len(attachments), 1); self.assertEqual(attachments[0].get_filename(), "calls.csv")
+        self.assertEqual(attachments[0].get_content_type(), "text/csv")
+        self.assertTrue(attachments[0].get_payload(decode=True).startswith(b"\xef\xbb\xbf"))
 
 
 if __name__ == "__main__":

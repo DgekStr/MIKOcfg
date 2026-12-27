@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  MIKOcfg 1.0.1 · Визуальный конструктор и шлюз обмена настройками MikoPBX.
+  MIKOcfg 1.0.3 · Визуальный конструктор и шлюз обмена настройками MikoPBX.
   Выбрана библиотека jsPlumb Community Edition 2.15.6 (CDN), а не Rete.js:
   jsPlumb — компактный UMD-скрипт без сборки и React, который работает локально
   по file://, даёт перетаскивание блоков, якоря портов, bezier-связи, стрелки
@@ -13,8 +13,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#090c16">
-  <meta name="description" content="MIKOcfg 1.0.1 — визуальный конструктор маршрутизации звонков и обмен настройками MikoPBX.">
-  <title>MIKOcfg 1.0.1 — конструктор маршрутов и обмен настройками MikoPBX</title>
+  <meta name="description" content="MIKOcfg 1.0.3 — визуальный конструктор маршрутизации звонков и обмен настройками MikoPBX.">
+  <title>MIKOcfg 1.0.3 — конструктор маршрутов и обмен настройками MikoPBX</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/manrope@5.2.8/index.css">
@@ -1390,9 +1390,9 @@
 
   function defaultProps(type) {
     switch (type) {
-      case 'condition': return { condition: '' };
-      case 'ivr': return { items: [{ key: '1', label: 'Отдел продаж' }, { key: '2', label: 'Техподдержка' }] };
-      case 'queue': return { name: '', timeout: 45, strategy: 'ringall' };
+      case 'condition': return { condition: '', conditionKind: '', outworkRules: [] };
+      case 'ivr': return { items: [{ key: '1', label: 'Отдел продаж' }, { key: '2', label: 'Техподдержка' }], timeout: 7, numberOfRepeat: 3, audioMessageId: '', timeoutExtension: '', allowEnterAny: false };
+      case 'queue': return { name: '', timeout: 45, strategy: 'ringall', members: [], secondsToRing: 15 };
       case 'extension': return { number: '', fullName: '' };
       case 'external': return { number: '' };
       case 'playback': return { source: '' };
@@ -1415,12 +1415,17 @@
     }
     if (node.type === 'ivr') {
       const items = Array.isArray(node.props && node.props.items) ? node.props.items : [];
-      return items.map((item, index) => ({
+      const timeoutExtension = str(node.props && node.props.timeoutExtension).trim();
+      const outputs = items.map((item, index) => ({
         port: str(item.key),
         key: str(item.key),
         label: str(item.label) || `Пункт ${index + 1}`,
         sublabel: str(item.label)
       }));
+      if (timeoutExtension) {
+        outputs.push({ port: 'timeout', key: '⏱', label: `Тайм-аут: ${timeoutExtension}`, sublabel: `Тайм-аут: ${timeoutExtension}` });
+      }
+      return outputs;
     }
     return [{ port: 'out', label: node.type === 'start' ? 'К маршруту' : 'Далее' }];
   }
@@ -1734,10 +1739,13 @@
         }
         if (node.type === 'ivr') {
           const items = Array.isArray(props.items) ? props.items : [];
+          const timeoutExtension = str(props.timeoutExtension).trim();
           if (items.length === 0) {
-            add('error', 'PROP_IVR_EMPTY', 'В IVR-меню нет пунктов',
-              'Добавьте хотя бы один пункт меню в свойствах блока — каждый пункт станет отдельным выходом.',
-              { nodeIds: [node.id], openInspector: true });
+            if (!timeoutExtension) {
+              add('error', 'PROP_IVR_EMPTY', 'В IVR-меню нет пунктов',
+                'Добавьте хотя бы один пункт меню в свойствах блока — каждый пункт станет отдельным выходом.',
+                { nodeIds: [node.id], openInspector: true });
+            }
           } else {
             items.forEach((item) => {
               if (!str(item.label).trim()) {
@@ -2023,24 +2031,38 @@
 
     if (node.type === 'start') {
       body = `<div class="node-status"><span class="node-status-icon">${icon('phone')}</span><span>Точка входа вызова</span></div>`;
+      const sourceRoutes = Array.isArray(props.sourceRoutes) ? props.sourceRoutes : [];
+      if (sourceRoutes.length) {
+        const primary = sourceRoutes[0] || {};
+        const primaryText = `${str(primary.number).trim() || 'любой номер'} → ${str(primary.extension).trim() || '—'}`;
+        body += `<div class="node-meta" style="margin-top:0"><span class="meta-chip">${icon('phone')}${sourceRoutes.length} маршр.</span><span class="meta-chip">${escapeHtml(primaryText)}</span></div>`;
+      }
     } else if (node.type === 'condition') {
       const expression = str(props.condition).trim();
       body = expression
         ? `<div class="node-quote">${escapeHtml(expression)}</div>`
         : '<div class="node-quote is-empty">Условие не задано</div>';
+      if (props.conditionKind === 'outwork') {
+        body += '<div class="node-meta" style="margin-top:0"><span class="meta-chip">Нерабочее время</span></div>';
+      }
     } else if (node.type === 'ivr') {
       const items = Array.isArray(props.items) ? props.items : [];
       body = items.length
         ? `<div class="node-meta" style="margin-top:0"><span class="meta-chip">${icon('phone')} Выбор по клавишам</span></div>`
-        : '<div class="node-empty">Пункты меню не добавлены</div>';
+        : (str(props.timeoutExtension).trim()
+          ? `<div class="node-status"><span class="node-status-icon">${icon('clock')}</span><span>Только тайм-аут: ${escapeHtml(str(props.timeoutExtension).trim())}</span></div>`
+          : '<div class="node-empty">Пункты меню не добавлены</div>');
     } else if (node.type === 'queue') {
       const name = str(props.name).trim();
       const timeoutText = props.timeout === '' || props.timeout == null ? '—' : escapeHtml(props.timeout);
-      const strategy = props.strategy === 'roundrobin' ? 'Round robin' : 'Ring all';
+      const strategyNames = { ringall: 'Ring all', roundrobin: 'Round robin', rrmemory: 'RR memory', linear: 'Linear' };
+      const strategy = strategyNames[str(props.strategy)] || 'Ring all';
+      const memberCount = Array.isArray(props.members) ? props.members.length : 0;
       body = `<div class="node-headline${name ? '' : ' is-muted'}">${name ? escapeHtml(name) : 'Имя очереди не задано'}</div>
         <div class="node-meta">
           <span class="meta-chip">${icon('clock')}<strong>${timeoutText}</strong> сек</span>
           <span class="meta-chip">${icon('users')}${strategy}</span>
+          ${memberCount ? `<span class="meta-chip">${memberCount} уч.</span>` : ''}
         </div>`;
     } else if (node.type === 'extension') {
       const number = str(props.number).trim();
@@ -2426,14 +2448,17 @@
       let section = '<div class="inspector-section-label">Параметры <span>настройки блока</span></div>';
 
       if (node.type === 'condition') {
+        const isOutwork = p.conditionKind === 'outwork';
+        const outworkRules = Array.isArray(p.outworkRules) ? p.outworkRules : [];
+        const outworkSummary = outworkRules.map((rule) => str(rule.description)).filter(Boolean).join('; ');
         fields = `<div class="form-stack">
           <div class="field">
             ${top('Условие', 'field-condition', true)}
-            <input class="field-input" id="field-condition" data-prop="condition" type="text" autocomplete="off" spellcheck="false" placeholder="CallerID = 79001234567" value="${escapeAttr(p.condition)}">
-            <p class="field-help">Правило проверки. Например: <code>CallerID = 79001234567</code> или <code>DID = 4951234567</code>.</p>
+            <input class="field-input" id="field-condition" data-prop="condition" type="text" autocomplete="off" spellcheck="false" placeholder="CallerID = 79001234567" value="${escapeAttr(p.condition)}" ${isOutwork ? 'readonly' : ''}>
+            <p class="field-help">${isOutwork ? 'Условие нерабочего времени импортировано из MikoPBX. Его параметры сохраняются и применяются обратно; редактировать расписание нужно в MikoPBX.' : 'Правило проверки. Например: <code>CallerID = 79001234567</code> или <code>DID = 4951234567</code>.'}</p>
           </div>
         </div>
-        <div class="info-card" style="margin-top:14px">${icon('lightbulb')}<span>Выход <b>«Да»</b> сработает, если условие выполнено, <b>«Нет»</b> — если нет. Оба выхода должны вести дальше.</span></div>`;
+        <div class="info-card" style="margin-top:14px">${icon('lightbulb')}<span>Выход <b>«Да»</b> сработает, если условие выполнено, <b>«Нет»</b> — если нет. Оба выхода должны вести дальше.${isOutwork ? ` <b>Правила нерабочего времени:</b> ${escapeHtml(outworkSummary || 'нет данных')}` : ''}</span></div>`;
       } else if (node.type === 'ivr') {
         const items = Array.isArray(p.items) ? p.items : [];
         const rows = items.map((item, index) => `<div class="ivr-row">
@@ -2444,9 +2469,26 @@
         section = `<div class="inspector-section-label">Пункты меню <span>${formatCount(items.length, ['пункт', 'пункта', 'пунктов'])}</span></div>`;
         fields = `<div class="ivr-list">${rows || '<div class="ivr-empty">Пока нет пунктов меню. Добавьте хотя бы один — клавиша назначится автоматически.</div>'}</div>
           <button class="btn-add-item" type="button" data-action="add-ivr-item">${icon('plus')} Добавить пункт</button>
-          <p class="field-help" style="margin-top:9px">Клавиша назначается автоматически, название можно изменить. Каждый пункт становится отдельным выходом.</p>`;
+          <p class="field-help" style="margin-top:9px">Клавиша назначается автоматически, название можно изменить. Каждый пункт становится отдельным выходом.</p>
+          <div class="inspector-section-label" style="margin-top:15px">Тайм-аут и звук <span>параметры MikoPBX</span></div>
+          <div class="field-grid">
+            <div class="field">${top('Тайм-аут, сек', 'field-ivr-timeout', false)}<input class="field-input" id="field-ivr-timeout" data-prop="timeout" type="number" inputmode="numeric" min="1" step="1" value="${escapeAttr(p.timeout)}"></div>
+            <div class="field">${top('Повторов', 'field-ivr-repeat', false)}<input class="field-input" id="field-ivr-repeat" data-prop="numberOfRepeat" type="number" inputmode="numeric" min="0" step="1" value="${escapeAttr(p.numberOfRepeat)}"></div>
+          </div>
+          <div class="field" style="margin-top:10px">
+            ${top('Переход по тайм-ауту', 'field-ivr-timeout-ext', false)}
+            <input class="field-input" id="field-ivr-timeout-ext" data-prop="timeoutExtension" type="text" autocomplete="off" maxlength="40" placeholder="hangup, voicemail или 101" value="${escapeAttr(p.timeoutExtension)}">
+            <p class="field-help">Отдельный выход <b>⏱</b>. Пусто — MikoPBX завершит вызов. Для IVR без пунктов меню тайм-аут обязателен.</p>
+          </div>
+          <div class="field" style="margin-top:10px">
+            ${top('ID звукового файла', 'field-ivr-audio', false)}
+            <input class="field-input" id="field-ivr-audio" data-prop="audioMessageId" type="text" inputmode="numeric" autocomplete="off" maxlength="20" value="${escapeAttr(p.audioMessageId)}">
+            <p class="field-help">ID звука из MikoPBX. При импорте сохраняется; для нового меню звук выбирается в MikoPBX.</p>
+          </div>`;
       } else if (node.type === 'queue') {
-        const ringall = p.strategy !== 'roundrobin';
+        const strategy = str(p.strategy) || 'ringall';
+        const members = Array.isArray(p.members) ? p.members : [];
+        const memberText = members.map((member) => isPlainObject(member) ? str(member.extension) : str(member)).filter(Boolean).join(', ');
         fields = `<div class="form-stack">
           <div class="field">
             ${top('Имя очереди', 'field-queue-name', true)}
@@ -2460,12 +2502,27 @@
             <div class="field">
               ${top('Стратегия', 'field-queue-strategy', false)}
               <select class="field-select" id="field-queue-strategy" data-prop="strategy">
-                <option value="ringall"${ringall ? ' selected' : ''}>ringall</option>
-                <option value="roundrobin"${ringall ? '' : ' selected'}>roundrobin</option>
+                <option value="ringall"${strategy === 'ringall' ? ' selected' : ''}>ringall — всем сразу</option>
+                <option value="rrmemory"${strategy === 'rrmemory' ? ' selected' : ''}>rrmemory — по очереди с запоминанием</option>
+                <option value="linear"${strategy === 'linear' ? ' selected' : ''}>linear — последовательно</option>
+                <option value="linear_progressive"${strategy === 'linear_progressive' ? ' selected' : ''}>linear_progressive — прогрессивно</option>
+                <option value="leastrecent"${strategy === 'leastrecent' ? ' selected' : ''}>leastrecent — реже всех звонил</option>
+                <option value="fewestcalls"${strategy === 'fewestcalls' ? ' selected' : ''}>fewestcalls — меньше всех звонков</option>
+                <option value="random"${strategy === 'random' ? ' selected' : ''}>random — случайно</option>
               </select>
             </div>
           </div>
-          <p class="field-help"><b>ringall</b> — звонить всем свободным операторам сразу, <b>roundrobin</b> — распределять по очереди. Тайм-аут задаёт время ожидания ответа в секундах.</p>
+          <div class="field-grid">
+            <div class="field">
+              ${top('Звонок участнику, сек', 'field-queue-ring', false)}
+              <input class="field-input" id="field-queue-ring" data-prop="secondsToRing" type="number" inputmode="numeric" min="1" step="1" value="${escapeAttr(p.secondsToRing)}">
+            </div>
+            <div class="field">
+              ${top('Участники', 'field-queue-members', false)}
+              <input class="field-input" id="field-queue-members" data-prop="queue-members" type="text" autocomplete="off" maxlength="200" placeholder="101, 102" value="${escapeAttr(memberText)}">
+            </div>
+          </div>
+          <p class="field-help"><b>ringall</b> — звонить всем свободным операторам сразу, <b>roundrobin/rrmemory</b> — распределять по очереди, <b>linear</b> — последовательно. Участники перечисляются через запятую; их можно изменить, и при применении они будут переданы в MikoPBX.</p>
         </div>`;
       } else if (node.type === 'extension') {
         fields = `<div class="form-stack">
@@ -2505,7 +2562,14 @@
         </div>`;
       } else if (node.type === 'start') {
         section = '<div class="inspector-section-label">Параметры <span>не требуются</span></div>';
-        fields = `<div class="info-card">${icon('phone')}<span><b>С этого блока начинается любой звонок.</b> Он уже готов к работе: подключите его выход «К маршруту» к следующему шагу.</span></div>`;
+        const sourceRoutes = Array.isArray(p.sourceRoutes) ? p.sourceRoutes : [];
+        const routeLines = sourceRoutes.map((route) => {
+          const number = str(route.number).trim() || 'любой номер';
+          const provider = str(route.providerid).trim() || 'любой провайдер';
+          return `ID ${escapeHtml(str(route.id) || '—')}: ${escapeHtml(number)} → ${escapeHtml(str(route.extension) || '—')} · ${escapeHtml(provider)} · приоритет ${escapeHtml(str(route.priority) || '—')}`;
+        }).join('<br>');
+        fields = `<div class="info-card">${icon('phone')}<span><b>С этого блока начинается любой звонок.</b> Он уже готов к работе: подключите его выход «К маршруту» к следующему шагу.</span></div>
+          ${sourceRoutes.length ? `<div class="info-card" style="margin-top:10px">${icon('lightbulb')}<span><b>Входящие маршруты MikoPBX:</b><br>${routeLines}</span></div>` : ''}`;
       } else if (node.type === 'hangup') {
         section = '<div class="inspector-section-label">Параметры <span>не требуются</span></div>';
         fields = `<div class="info-card">${icon('checkCircle')}<span><b>Вызов завершается здесь.</b> К блоку может вести несколько связей — добавьте входящую стрелку от каждого финального шага.</span></div>`;
@@ -2858,7 +2922,27 @@
 
         let props;
         if (type === 'condition') {
-          props = { condition: str(rawProps.condition) };
+          const rawRules = Array.isArray(rawProps.outworkRules) ? rawProps.outworkRules : [];
+          const outworkRules = rawRules.filter(isPlainObject).map((rule) => ({
+            id: str(rule.id),
+            description: str(rule.description || rule.name),
+            calType: str(rule.calType || 'timeframe'),
+            date_from: str(rule.date_from),
+            date_to: str(rule.date_to),
+            weekday_from: str(rule.weekday_from),
+            weekday_to: str(rule.weekday_to),
+            time_from: str(rule.time_from || '00:00'),
+            time_to: str(rule.time_to || '23:59'),
+            priority: normalizeNumberLike(rule.priority),
+            allowRestriction: Boolean(rule.allowRestriction),
+            action: str(rule.action || 'extension'),
+            extension: str(rule.extension),
+            audio_message_id: str(rule.audio_message_id),
+            calUrl: str(rule.calUrl),
+            calUser: str(rule.calUser),
+            calSecret: str(rule.calSecret)
+          }));
+          props = { condition: str(rawProps.condition), conditionKind: str(rawProps.conditionKind), outworkRules };
         } else if (type === 'ivr') {
           const rawItems = rawProps.items == null ? [] : rawProps.items;
           if (!Array.isArray(rawItems)) {
@@ -2875,18 +2959,58 @@
             seenKeys.add(key);
             items.push({ key, label: entry.label == null ? '' : str(entry.label) });
           });
-          props = { items };
+          props = {
+            items,
+            timeout: normalizeNumberLike(rawProps.timeout == null ? 7 : rawProps.timeout),
+            numberOfRepeat: normalizeNumberLike(rawProps.numberOfRepeat == null ? 3 : rawProps.numberOfRepeat),
+            audioMessageId: str(rawProps.audioMessageId),
+            timeoutExtension: str(rawProps.timeoutExtension),
+            allowEnterAny: Boolean(rawProps.allowEnterAny == null ? rawProps.allow_enter_any_internal_extension : rawProps.allowEnterAny),
+            sourceExtension: str(rawProps.sourceExtension),
+            sourceId: str(rawProps.sourceId),
+            sourceName: str(rawProps.sourceName),
+            sourceDescription: str(rawProps.sourceDescription)
+          };
         } else if (type === 'queue') {
           let strategy = 'ringall';
           if (rawProps.strategy != null && rawProps.strategy !== '') {
-            if (rawProps.strategy === 'ringall' || rawProps.strategy === 'roundrobin') strategy = rawProps.strategy;
-            else fail(`${where}: поле props.strategy должно быть "ringall" или "roundrobin".`);
+            const allowedStrategies = ['ringall', 'leastrecent', 'fewestcalls', 'random', 'rrmemory', 'linear', 'linear_progressive'];
+            if (rawProps.strategy === 'roundrobin') strategy = 'rrmemory';
+            else if (allowedStrategies.includes(rawProps.strategy)) strategy = rawProps.strategy;
+            else fail(`${where}: поле props.strategy должно быть одной из стратегий MikoPBX: ${allowedStrategies.join(', ')}.`);
+          }
+          const rawMembers = Array.isArray(rawProps.members) ? rawProps.members : [];
+          const members = rawMembers.map((member) => isPlainObject(member) ? str(member.extension) : str(member)).filter(Boolean);
+          const rawSettings = isPlainObject(rawProps.sourceSettings) ? rawProps.sourceSettings : {};
+          const settingKeys = ['seconds_for_wrapup', 'recive_calls_while_on_a_call', 'announce_position', 'announce_hold_time',
+            'caller_hear', 'periodic_announce_frequency', 'number_unanswered_calls_to_redirect',
+            'number_repeat_unanswered_to_redirect', 'callerid_prefix', 'redirect_to_extension_if_repeat_exceeded',
+            'periodic_announce_sound_id', 'moh_sound_id'];
+          const sourceSettings = {};
+          for (const key of settingKeys) {
+            if (rawSettings[key] !== undefined) sourceSettings[key] = rawSettings[key];
+          }
+          let failover = null;
+          if (isPlainObject(rawProps.failover)) {
+            failover = {
+              timeout: str(rawProps.failover.timeout),
+              empty: str(rawProps.failover.empty),
+              unanswered: str(rawProps.failover.unanswered),
+              primary: str(rawProps.failover.primary)
+            };
           }
           props = {
             name: str(rawProps.name),
             timeout: normalizeNumberLike(rawProps.timeout),
-            strategy
+            strategy,
+            members,
+            secondsToRing: normalizeNumberLike(rawProps.secondsToRing == null ? 15 : rawProps.secondsToRing),
+            sourceExtension: str(rawProps.sourceExtension),
+            sourceId: str(rawProps.sourceId),
+            sourceDescription: str(rawProps.sourceDescription)
           };
+          if (failover) props.failover = failover;
+          if (Object.keys(sourceSettings).length) props.sourceSettings = sourceSettings;
         } else if (type === 'extension') {
           props = { number: str(rawProps.number), fullName: str(rawProps.fullName) };
         } else if (type === 'external') {
@@ -2895,6 +3019,21 @@
           props = { source: str(rawProps.source) };
         } else if (type === 'timeout') {
           props = { seconds: normalizeNumberLike(rawProps.seconds) };
+        } else if (type === 'start') {
+          const rawRoutes = Array.isArray(rawProps.sourceRoutes) ? rawProps.sourceRoutes : [];
+          const sourceRoutes = rawRoutes.filter(isPlainObject).map((route) => ({
+            id: str(route.id),
+            rulename: str(route.rulename),
+            number: str(route.number),
+            extension: str(route.extension),
+            providerid: str(route.providerid),
+            priority: normalizeNumberLike(route.priority),
+            timeout: normalizeNumberLike(route.timeout),
+            action: str(route.action),
+            note: str(route.note),
+            audio_message_id: str(route.audio_message_id)
+          }));
+          props = sourceRoutes.length ? { sourceRoutes } : {};
         } else {
           props = {};
         }
@@ -3774,9 +3913,9 @@
   // ── Добавление блоков из палитры ──────────────────────────────────────────
   function estimateHeightForType(type, props) {
     switch (type) {
-      case 'start': return 152;
+      case 'start': return 152 + (Array.isArray(props && props.sourceRoutes) && props.sourceRoutes.length ? 34 : 0);
       case 'condition': return 198;
-      case 'ivr': return 112 + Math.max(0, Array.isArray(props && props.items) ? props.items.length : 0) * 38;
+      case 'ivr': return 112 + Math.max(0, Array.isArray(props && props.items) ? props.items.length : 0) * 38 + (str(props && props.timeoutExtension).trim() ? 38 : 0);
       case 'queue': return 178;
       case 'extension': return 174;
       case 'external': return 160;
@@ -4057,7 +4196,11 @@
     const prop = target.dataset.prop;
     if (!prop) return;
 
-    if (prop === 'ivr-item') {
+    if (prop === 'queue-members') {
+      History.push(`prop:${node.id}:members`);
+      node.props.members = String(target.value || '').split(/[,\s;]+/)
+        .map((value) => value.trim()).filter((value) => /^[0-9A-Za-z_*#+.-]{1,40}$/.test(value));
+    } else if (prop === 'ivr-item') {
       const index = Number(target.dataset.index);
       if (!Array.isArray(node.props.items) || !node.props.items[index]) return;
       History.push(`prop:${node.id}:ivr:${index}`);
@@ -4497,7 +4640,7 @@
 
   // Публичный фасад для отладки и интеграции (не заменяет DOM-интерфейс).
   window.MikoRouting = Object.freeze({
-    version: '1.0.1',
+    version: '1.0.3',
     isReady: () => state.ready,
     getSchema: () => IO.toExportObject(),
     validate: () => Validation.validate(),

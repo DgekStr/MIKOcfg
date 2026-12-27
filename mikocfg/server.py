@@ -1,4 +1,4 @@
-"""MIKOcfg 1.0.1 — HTTP-сервер, REST API и статический web-интерфейс.
+"""MIKOcfg 1.0.3 — HTTP-сервер, REST API и статический web-интерфейс.
 
 Только стандартная библиотека Python 3.12+: sqlite3, http.server, urllib, smtplib.
 """
@@ -21,7 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import APP_NAME, USER_AGENT, __version__, config, db, mikopbx, notifications, security
+from . import APP_NAME, USER_AGENT, __version__, calls, config, db, mikopbx, notifications, reports, security
 
 ALLOWED_NODE_TYPES = {"start", "condition", "ivr", "queue", "extension", "external", "playback", "hangup", "timeout"}
 EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
@@ -198,6 +198,21 @@ def _accessible_server(con, user_row, server_id: int, require_enabled=True):
 def _make_client(server_row) -> mikopbx.MikoPBXClient:
     key = security.decrypt_secret(server_row["api_key_enc"]) if server_row["api_key_enc"] else ""
     return mikopbx.MikoPBXClient(server_row["base_url"], key, bool(server_row["verify_tls"]))
+
+
+def _query_value(query: dict, key: str, default: str = "") -> str:
+    value = query.get(key)
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ""
+    return str(value if value is not None else default).strip()
+
+
+def _miko_api_error(exc: mikopbx.MikoPBXError, prefix: str, not_found: str | None = None) -> ApiError:
+    if exc.status == 404:
+        return ApiError(404, not_found or f"{prefix}: {exc}")
+    if exc.status == 422:
+        return ApiError(422, f"{prefix}: {exc}")
+    return ApiError(502, f"{prefix}: {exc}")
 
 
 def _extension_start(con) -> int:
@@ -593,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
 
             m = re.fullmatch(r"/api/configs/(\d+)/apply/(\d+)", path)
             if m and method == "POST":
-                sess = self._auth(con, csrf=True)
+                sess = self._auth(con, admin=True, csrf=True)
                 return self._apply_config(con, sess["user"], int(m.group(1)), int(m.group(2)))
 
             # ── Серверы MikoPBX для пользователя ──────────────────────────
@@ -633,6 +648,16 @@ class Handler(BaseHTTPRequestHandler):
                 _log_exchange(con, sess["user"]["id"], cfg["id"], row["id"], "pull", "ok", _json_dump(info))
                 con.commit()
                 return self.send_json(201, {"ok": True, "item": cfg, "info": info})
+
+            # ── Журнал звонков и записи MikoPBX ───────────────────────────
+            if path == "/api/calls" and method in ("GET", "HEAD"):
+                return self._calls_list(con, query)
+
+            if path == "/api/calls/recording" and method in ("GET", "HEAD"):
+                return self._call_recording(con, query, method)
+
+            if path == "/api/calls/report" and method == "POST":
+                return self._calls_report(con, self._json_body())
 
             # ── Администрирование ─────────────────────────────────────────
             if path == "/api/admin/users" and method in ("GET", "HEAD"):
@@ -730,6 +755,11 @@ class Handler(BaseHTTPRequestHandler):
                         notifications.save_notification_config(con, data["notifications"])
                     except ValueError as exc:
                         raise ApiError(422, str(exc))
+                if "call_reports" in data:
+                    try:
+                        notifications.save_call_report_settings(con, data["call_reports"])
+                    except ValueError as exc:
+                        raise ApiError(422, str(exc))
                 db.audit(con, sess["user"]["id"], "settings.update", "", self._ip())
                 con.commit()
                 return self._send_settings(con)
@@ -751,6 +781,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/admin/baselines" and method == "POST":
                 self._auth(con, admin=True, csrf=True)
                 return self._upload_baseline(con)
+
+            m = re.fullmatch(r"/api/admin/baselines/(\d+)/open", path)
+            if m and method == "POST":
+                return self._open_baseline(con, int(m.group(1)))
 
             m = re.fullmatch(r"/api/admin/baselines/(\d+)", path)
             if m and method == "DELETE":
@@ -783,6 +817,194 @@ class Handler(BaseHTTPRequestHandler):
             con.close()
 
     # ── вспомогательные операции API ─────────────────────────────────────────
+    def _calls_server(self, con, user, query: dict):
+        raw_sid = _query_value(query, "server_id")
+        if not raw_sid:
+            raise ApiError(422, "Укажите сервер MikoPBX (server_id).")
+        if not raw_sid.isdigit():
+            raise ApiError(422, "Некорректный идентификатор сервера MikoPBX.")
+        return _accessible_server(con, user, int(raw_sid))
+
+    def _calls_list(self, con, query: dict):
+        sess = self._auth(con)
+        server = self._calls_server(con, sess["user"], query)
+        try:
+            filters = calls.parse_filters(query)
+        except ValueError as exc:
+            raise ApiError(422, str(exc))
+        client = _make_client(server)
+        try:
+            data = client.list_calls(calls.to_mikopbx_params(filters))
+        except mikopbx.MikoPBXError as exc:
+            raise _miko_api_error(exc, "Не удалось получить журнал звонков MikoPBX")
+
+        pagination = data.get("pagination") if isinstance(data.get("pagination"), dict) else {}
+        try:
+            total = int(pagination.get("total") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        items = calls.sanitize_records(data)
+        summary = None
+        summary_error = ""
+        if calls.parse_flag(_query_value(query, "summary"), False):
+            try:
+                summary = calls.summarize_calls(
+                    client, filters,
+                    first_page=data if filters["offset"] == 0 else None,
+                    total=total,
+                )
+            except mikopbx.MikoPBXError as exc:
+                # Журнал уже получен — не скрываем его из-за сбоя необязательной сводки.
+                summary_error = str(exc)
+        payload = {
+            "ok": True,
+            "server": {"id": server["id"], "name": server["name"]},
+            "items": items,
+            "pagination": {
+                "total": total,
+                "limit": filters["limit"],
+                "offset": filters["offset"],
+                "hasMore": filters["offset"] + filters["limit"] < total,
+            },
+            "filters": calls.public_filters(filters),
+            "report": {
+                "enabled": notifications.call_reports_enabled(con),
+                "smtp_ready": notifications.call_report_smtp_ready(con),
+                "available": notifications.call_reports_enabled(con) and notifications.call_report_smtp_ready(con),
+                "recipient": sess["user"].get("email") or "",
+            },
+        }
+        if summary is not None:
+            payload["summary"] = summary
+        if summary_error:
+            payload["summary_error"] = summary_error
+        return self.send_json(200, payload)
+
+    def _call_recording(self, con, query: dict, method: str):
+        sess = self._auth(con)
+        server = self._calls_server(con, sess["user"], query)
+        raw_id = _query_value(query, "id")
+        if not raw_id or not raw_id.isdigit():
+            raise ApiError(422, "Укажите корректный ID записи звонка.")
+        download = calls.parse_flag(_query_value(query, "download"), False)
+        client = _make_client(server)
+        try:
+            record = client.get_call(raw_id)
+        except mikopbx.MikoPBXError as exc:
+            raise _miko_api_error(exc, "Не удалось получить запись звонка", not_found="Звонок не найден в журнале MikoPBX.")
+
+        playback_url = str(record.get("playback_url") or "")
+        download_url = str(record.get("download_url") or "")
+        use_download_url = bool(download and download_url)
+        url = download_url if use_download_url else playback_url
+        if not url:
+            url = download_url or playback_url
+        if not url:
+            raise ApiError(404, "У этого звонка нет записи.")
+        try:
+            raw, content_type = client.fetch_call_recording(url, download=use_download_url)
+        except mikopbx.MikoPBXError as exc:
+            raise _miko_api_error(exc, "Не удалось получить запись звонка")
+        if "json" in content_type.lower() or raw[:1] == b"{":
+            raise ApiError(502, "MikoPBX вернул ошибку вместо аудиозаписи.")
+
+        ext = os.path.splitext(os.path.basename(str(record.get("recordingfile") or "")))[1].lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,8}", ext):
+            ext = mimetypes.guess_extension(content_type) or ".webm"
+        if not content_type.startswith("audio/"):
+            content_type = mimetypes.guess_type("recording" + ext)[0] or "audio/webm"
+        filename = f"call-{raw_id}{ext}"
+        return self._send_recording(method, raw, content_type, filename, download)
+
+    def _calls_report(self, con, data: dict):
+        sess = self._auth(con, csrf=True)
+        raw_sid = str(data.get("server_id") or "").strip()
+        if not raw_sid:
+            raise ApiError(422, "Укажите сервер MikoPBX (server_id).")
+        if not raw_sid.isdigit():
+            raise ApiError(422, "Некорректный идентификатор сервера MikoPBX.")
+        server = _accessible_server(con, sess["user"], int(raw_sid))
+        if not notifications.call_reports_enabled(con):
+            raise ApiError(403, "Администратор не включил отправку отчётов о звонках на email.")
+        if not notifications.call_report_smtp_ready(con):
+            raise ApiError(409, "Почтовый сервер для отчётов не настроен администратором MIKOcfg.")
+        recipient = str(sess["user"].get("email") or "").strip()
+        if not _email_ok(recipient):
+            raise ApiError(409, "В профиле пользователя не указан корректный email.")
+        try:
+            report_data = calls.apply_report_period(data)
+            filters = calls.parse_filters(report_data)
+        except ValueError as exc:
+            raise ApiError(422, str(exc))
+        filters["grouped"] = True
+        filters["limit"] = calls.SUMMARY_BATCH
+        filters["offset"] = 0
+        client = _make_client(server)
+        try:
+            collected = calls.collect_calls(client, filters, max_groups=reports.REPORT_MAX_GROUPS)
+        except mikopbx.MikoPBXError as exc:
+            raise _miko_api_error(exc, "Не удалось получить журнал звонков для отчёта")
+        summary = calls.summarize_items(collected["items"], collected["total"], True, reports.REPORT_MAX_GROUPS)
+        report = reports.build_call_report(server["name"], filters, collected, summary, recipient)
+        email_cfg = notifications.load_notification_config(con)["email"]
+        ok, detail = notifications.send_email(
+            email_cfg, report["subject"], report["text"], recipients=recipient,
+            html=report["html"], attachments=report["attachments"],
+        )
+        notifications.log_delivery(con, "email", "calls.report", ok, detail)
+        db.audit(con, sess["user"]["id"], "calls.report",
+                 f"server #{server['id']} {filters['dateFrom']}..{filters['dateTo']} -> {recipient}: {'ok' if ok else 'error'}",
+                 self._ip())
+        con.commit()
+        if not ok:
+            raise ApiError(502, f"Не удалось отправить отчёт: {detail}")
+        return self.send_json(200, {
+            "ok": True,
+            "message": f"Отчёт отправлен на {recipient}",
+            "recipient": recipient,
+            "server": {"id": server["id"], "name": server["name"]},
+            "period": report_data.get("period"),
+            "dateFrom": filters["dateFrom"],
+            "dateTo": filters["dateTo"],
+            "total": collected["total"],
+            "scanned": collected["scanned"],
+            "truncated": collected["truncated"],
+            "summary": summary,
+        })
+
+    def _send_recording(self, method: str, raw: bytes, content_type: str, filename: str, download: bool):
+        total = len(raw)
+        status = 200
+        body = raw
+        disposition = "attachment" if download else "inline"
+        headers = [
+            ("Accept-Ranges", "bytes"),
+            ("Content-Disposition", f'{disposition}; filename="{filename}"'),
+        ]
+        range_header = self.headers.get("Range", "").strip()
+        if range_header and total:
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+            if m and (m.group(1) or m.group(2)):
+                if not m.group(1):
+                    suffix = int(m.group(2))
+                    start, end = max(0, total - suffix), total - 1
+                else:
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else total - 1
+                if start > end or start >= total:
+                    self._headers(416, "application/octet-stream", 0, [("Content-Range", f"bytes */{total}")])
+                    return
+                end = min(end, total - 1)
+                body = raw[start:end + 1]
+                status = 206
+                headers.append(("Content-Range", f"bytes {start}-{end}/{total}"))
+        self._headers(status, content_type, len(body), headers)
+        if method != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def _create_config(self, con, user, data: dict, event="config.saved") -> dict:
         name = str(data.get("name") or "").strip()[:120]
         if not name:
@@ -843,6 +1065,8 @@ class Handler(BaseHTTPRequestHandler):
         return _default_baseline(con)
 
     def _apply_config(self, con, user, cid: int, sid: int):
+        if user.get("role") != "admin":
+            raise ApiError(403, "Применение схем к MikoPBX доступно только администратору.")
         row = _config_row(con, cid, user["id"])
         server = _accessible_server(con, user, sid)
         graph = _safe_json_loads(row["graph_json"], {})
@@ -870,6 +1094,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(200, {
             "ok": True, "config_copy_limit": db.get_config_copy_limit(con), "mikopbx_extension_start": _extension_start(con),
             "notifications": notifications.public_notification_config(con),
+            "call_reports": notifications.public_call_report_settings(con),
             "logs": notifications.recent_logs(con, 25),
             "version": __version__,
         })
@@ -1070,6 +1295,28 @@ class Handler(BaseHTTPRequestHandler):
         con.commit()
         row = con.execute("SELECT * FROM mikopbx_servers WHERE id=?", (sid,)).fetchone()
         return self.send_json(200, {"ok": True, "item": _server_public(row, con)})
+
+    # ── операции с базовыми образцами MikoPBX ────────────────────────────────
+    def _open_baseline(self, con, bid: int):
+        sess = self._auth(con, admin=True, csrf=True)
+        row = con.execute("SELECT * FROM baselines WHERE id=?", (bid,)).fetchone()
+        if not row:
+            raise ApiError(404, "Базовый образец не найден.")
+        try:
+            graph, info = mikopbx.pull_graph_from_baseline(row["sql_text"])
+        except ValueError as exc:
+            raise ApiError(422, str(exc))
+        stamp = datetime.now().strftime("%d.%m.%Y %H:%M")
+        name = f"Из образца: {row['name']} · {stamp}"[:120]
+        description = (
+            f"Редактируемая схема из образца импорта MikoPBX «{row['name']}» (ID {bid}). "
+            "Переносятся IVR-меню, очереди, входящие маршруты и ссылки на внутренние номера; "
+            "при применении MIKOcfg назначит новые номера IVR/очередей, участников очередей и звуки нужно проверить в MikoPBX."
+        )
+        cfg = self._create_config(con, sess["user"], {"name": name, "description": description, "graph": graph}, event="config.imported")
+        db.audit(con, sess["user"]["id"], "baseline.open", f"#{bid} {row['name']} -> config #{cfg['id']}", self._ip())
+        con.commit()
+        return self.send_json(201, {"ok": True, "item": cfg, "info": info, "baseline": _public_baseline(row)})
 
     # ── загрузка базового образца MikoPBX ────────────────────────────────────
     def _upload_baseline(self, con):
